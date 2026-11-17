@@ -112,7 +112,9 @@ limited by them.
 
 - Real New 3DS SD read latency and heap fragmentation (trace hook is in `login.cpp`).
 - Long sessions with many killed/looted creatures (state table eviction behaviour).
-- Cross-map transitions, which also need a `.w3dp` map-pack switch.
+- Turtle `required_condition` / `required_phase` gating on area triggers (not imported; Vanilla
+  level/item/quest gates are enforced).
+- Instance reset semantics when re-entering a dungeon map.
 
 No claim is made that the world is unsuitable for New 3DS: the measured resident footprint is
 ~11-20 MB of catalogs plus a <200 KB region cache, with sub-millisecond streaming updates on PC.

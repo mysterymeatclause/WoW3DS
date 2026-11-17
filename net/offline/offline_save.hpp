@@ -40,6 +40,7 @@ struct OfflineSaveData {
     LootSettings loot{};
     PartyCommandState commands{};
     std::vector<QuestLogEntry> quests;
+    std::vector<uint32_t> completedQuests;   // v3 trailing block: quests already turned in
 };
 
 bool saveOffline(const char* path, const OfflineSaveData& data, std::string& err);

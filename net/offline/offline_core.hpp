@@ -564,6 +564,8 @@ public:
     const LootSettings& lootSettings() const { return loot_; }
     uint32_t zoneId() const { return zoneId_; }
     uint32_t mapId() const { return mapId_; }
+    bool playerHasItem(uint32_t entry) const;
+    bool questDone(uint32_t questId) const;
     // Cross-map transfer: keeps catalogs, saves old-map creature state, moves the party and clears
     // the active pool. The next streaming update activates the destination map's regions.
     void teleportTo(uint32_t mapId, float x, float y, float z, float o, uint32_t nowMs);
@@ -621,6 +623,8 @@ public:
     bool turnInQuest(uint32_t questId, uint32_t nowMs);
     bool abandonQuest(uint32_t questId);
     const std::vector<QuestLogEntry>& questLog() const { return questLog_; }
+    const std::vector<uint32_t>& completedQuests() const { return completedQuests_; }
+    void restoreCompletedQuests(const std::vector<uint32_t>& q) { completedQuests_ = q; }
 
     Rng& rng() { return rng_; }
     uint32_t seed() const { return seed_; }
@@ -666,6 +670,7 @@ private:
     uint32_t itemCount_ = 0;
     LootSettings loot_;
     std::vector<QuestLogEntry> questLog_;
+    std::vector<uint32_t> completedQuests_;
     PartyCommandState commands_;
     SimEvent events_[kMaxEvents];
     int eventCount_ = 0;

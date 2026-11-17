@@ -58,8 +58,9 @@ exceeds the old loader caps. v3 does not need it: spawns are read from the regio
 
 For cross-map play use `--pack-version 3 --all-maps --map 0`: one pack contains the global
 catalogs and the region blocks of every map, and `areatrigger_teleport` supplies
-`SMSG_TRANSFER_PENDING`/`SMSG_NEW_WORLD` destinations. The client still needs `mapN.w3dp` asset
-packs for the destination maps.
+`SMSG_TRANSFER_PENDING`/`SMSG_NEW_WORLD` destinations. The server enforces the trigger's level,
+required items and required completed quest. The client still needs `mapN.w3dp` asset packs for the
+destination maps.
 
 The generated import reports are `vanilla_import_report.txt` and `turtle_import_report.txt` at the
 repository root.

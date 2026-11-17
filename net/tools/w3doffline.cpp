@@ -598,6 +598,37 @@ int streamTeleport(const WorldData& data, uint32_t triggerId) {
     return (mapOk && posOk) ? 0 : 1;
 }
 
+int streamGate(const WorldData& data, uint32_t triggerId) {
+    if (!data.streamed) { std::printf("STREAM GATE: not a v3 pack\n"); return 1; }
+    const AreaTriggerTeleport* t = data.teleport(triggerId);
+    if (!t) { std::printf("STREAM GATE: trigger %u is not in ATRP\n", triggerId); return 1; }
+    Sim sim;
+    if (!sim.begin(data)) return 1;
+    sim.session.setSink(nullptr);
+    World& w = *sim.w;
+    w.playerProfile().level = 60;
+    Writer req;
+    req.u32(triggerId);
+    sim.session.onClientPacket(0x0B4, req.b, sim.now);
+    sim.session.update(sim.now);
+    const bool blocked = w.mapId() != t->targetMap;
+    if (t->requiredItem) w.addItem(0, t->requiredItem, 1, sim.now);
+    if (t->requiredItem2) w.addItem(0, t->requiredItem2, 1, sim.now);
+    if (t->requiredQuestDone) {
+        std::vector<uint32_t> done = w.completedQuests();
+        done.push_back(t->requiredQuestDone);
+        w.restoreCompletedQuests(done);
+    }
+    sim.session.onClientPacket(0x0B4, req.b, sim.now);
+    sim.session.update(sim.now);
+    const bool passed = w.mapId() == t->targetMap;
+    std::printf("STREAM GATE: trigger %u level=%u item=%u item2=%u quest=%u blocked=%s passed=%s -> %s\n",
+                triggerId, t->requiredLevel, t->requiredItem, t->requiredItem2, t->requiredQuestDone,
+                blocked ? "yes" : "no", passed ? "yes" : "no",
+                (blocked && passed) ? "PASS" : "FAIL");
+    return (blocked && passed) ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -630,6 +661,8 @@ int main(int argc, char** argv) {
     if (!std::strcmp(mode, "--stream-state")) return streamState(data);
     if (!std::strcmp(mode, "--stream-teleport") && argc >= 3)
         return streamTeleport(data, (uint32_t)std::atoi(argv[2]));
+    if (!std::strcmp(mode, "--stream-gate") && argc >= 3)
+        return streamGate(data, (uint32_t)std::atoi(argv[2]));
     if (!std::strcmp(mode, "--fight")) return runFight(data);
     if (!std::strcmp(mode, "--bench")) {
         const char* model = argc >= 3 ? argv[2] : nullptr;
@@ -654,6 +687,7 @@ int main(int argc, char** argv) {
                 "       w3doffline --bench-gru party.w3gr [episodes] [pack.w3do]\n"
                 "       w3doffline --stream-walk [steps] pack.w3do\n"
                 "       w3doffline --stream-state pack.w3do\n"
-                "       w3doffline --stream-teleport TRIGGER pack.w3do\n");
+                "       w3doffline --stream-teleport TRIGGER pack.w3do\n"
+                "       w3doffline --stream-gate TRIGGER pack.w3do\n");
     return 2;
 }

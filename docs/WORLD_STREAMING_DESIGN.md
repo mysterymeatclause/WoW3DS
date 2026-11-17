@@ -215,6 +215,9 @@ world-size limit: the world can be millions of spawns because only nearby region
   `CMSG_AREATRIGGER` with `SMSG_TRANSFER_PENDING` + `SMSG_NEW_WORLD`, and the client swaps
   `mapN.w3dp` through the existing `ensureMap()` path. The world pack can hold all maps
   (`--all-maps`), so the global catalogs are not reloaded.
+- The server enforces `requiredLevel`, `requiredItem`, `requiredItem2` and `requiredQuestDone`.
+  Completed quests are persisted in the optional trailing block of the v3 save. Turtle's
+  `required_condition` / `required_phase` are not imported yet.
 - The client needs a converted `mapN.w3dp` for every destination map; this is an asset-pack
   requirement, not a world-data limitation.
 

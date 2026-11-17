@@ -49,7 +49,8 @@ Version 3 keeps the same header and section table but adds:
   `u32 count`, then 32 bytes per spawn: `guid, entry, x, y, z, o, respawnMs, elite, pad`.
 * `ATRP` - area-trigger teleports: `id -> targetMap, x, y, z, o, requiredLevel, requiredItem,
   requiredItem2, requiredQuestDone`. `CMSG_AREATRIGGER` is answered with
-  `SMSG_TRANSFER_PENDING` + `SMSG_NEW_WORLD`; the client swaps `mapN.w3dp` itself.
+  `SMSG_TRANSFER_PENDING` + `SMSG_NEW_WORLD`; the server checks the level, required items and the
+  completed quest, and the client swaps `mapN.w3dp` itself.
 * Global catalogs (`CREA`, `ITEM`, `LOOT`, `SPEL`, `QUES`, `BOTS`, `HOST`) remain in the file and
   are parsed once. `--all-maps` puts every map's spawn regions in the same pack, so crossing a
   continent does not reload the catalogs.

@@ -5,6 +5,7 @@
 // exactly one item instance, so no item can be duplicated by the migration.
 #include "offline_save.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -199,6 +200,9 @@ bool saveOffline(const char* path, const OfflineSaveData& d, std::string& err) {
         payload.u8(q.complete ? 1 : 0);
     }
     payload.cstr(d.profileId);   // v3 identity (V1/V2 readers stop before this)
+    // v3 trailing block, ignored by older readers: quests already turned in (area-trigger gates).
+    payload.u16((uint16_t)std::min<size_t>(d.completedQuests.size(), 65535));
+    for (uint32_t id : d.completedQuests) payload.u32(id);
     Writer file;
     file.u32(kMagic);
     file.u16(kSaveVersion);
@@ -338,6 +342,12 @@ bool loadFile(const char* path, OfflineSaveData& out, std::string& err) {
     if (ver >= 3) {
         d.profileId = p.cstr();
         if (d.profileId.size() > 32) { err = "malformed profile identity"; return false; }
+        // Optional trailing completed-quest block (old v3 saves stop before it).
+        if (p.left() >= 2) {
+            const uint16_t cn = p.u16();
+            if (cn > 4096) { err = "malformed completed quests"; return false; }
+            for (uint16_t i = 0; i < cn && p.left() >= 4; ++i) d.completedQuests.push_back(p.u32());
+        }
     }
     if (p.bad) { err = "malformed save payload"; return false; }
     out = std::move(d);

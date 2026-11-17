@@ -81,6 +81,7 @@ void World::reset(uint32_t nowMs, uint32_t seed, const CharacterProfile& player,
     aiEvents_.setProfile(data_ && data_->profileId == "turtle" ? 1 : 0);
     partyInCombat_ = false;
     questLog_.clear();
+    completedQuests_.clear();
     player_ = nullptr;
     for (Entity*& b : bots_) b = nullptr;
     botsEnabled_ = botsEnabled;
@@ -1456,6 +1457,29 @@ bool World::questComplete(uint32_t questId) const {
     return false;
 }
 
+bool World::questDone(uint32_t questId) const {
+    for (uint32_t id : completedQuests_)
+        if (id == questId) return true;
+    return false;
+}
+
+bool World::playerHasItem(uint32_t entry) const {
+    if (!entry || !data_) return false;
+    const CharacterProfile& p = profiles_[0];
+    for (uint32_t e : p.equipment) if (e == entry) return true;
+    for (uint64_t id : p.equipIds)
+        if (id) {
+            const ItemInstance* it = item(id);
+            if (it && it->used && it->entry == entry) return true;
+        }
+    for (uint64_t id : p.bagIds)
+        if (id) {
+            const ItemInstance* it = item(id);
+            if (it && it->used && it->entry == entry) return true;
+        }
+    return false;
+}
+
 bool World::turnInQuest(uint32_t questId, uint32_t nowMs) {
     if (!data_ || !player_) return false;
     const QuestDef* q = nullptr;
@@ -1470,6 +1494,8 @@ bool World::turnInQuest(uint32_t questId, uint32_t nowMs) {
             break;
         }
     if (!found) return false;
+    if (std::find(completedQuests_.begin(), completedQuests_.end(), questId) == completedQuests_.end())
+        completedQuests_.push_back(questId);
     addXp(*player_, q->rewardXp, nowMs);
     if (q->rewardMoney) addMoneyToPlayer(q->rewardMoney, nowMs);
     for (int i = 0; i < 3; ++i)

@@ -447,6 +447,7 @@ bool OfflineSession::enterWorld(uint64_t guid, uint32_t nowMs, float pos[3], flo
     // P6: restore the persisted item registry (or seed the templates' starting gear on a new save),
     // then synchronize companion levels and derived stats.
     world_.restoreQuestLog(save_.quests);
+    world_.restoreCompletedQuests(save_.completedQuests);
     if (!save_.items.empty()) {
         for (const ItemInstance& it : save_.items) world_.restoreItem(it);
         for (int i = 0; i <= kMaxParty; ++i) world_.refreshProfileItems(i);
@@ -491,6 +492,7 @@ void OfflineSession::syncProfiles() {
     save_.player = world_.playerProfile();
     for (int i = 0; i < kMaxParty; ++i) save_.bots[(size_t)i] = world_.botProfile(i);
     save_.quests = world_.questLog();
+    save_.completedQuests = world_.completedQuests();
     save_.commands.tank = world_.bot(0) ? world_.bot(0)->tacticalMode : 1;
     save_.commands.healer = world_.bot(1) ? world_.bot(1)->tacticalMode : 1;
     save_.commands.dps1 = world_.bot(2) ? world_.bot(2)->tacticalMode : 1;
@@ -1217,6 +1219,25 @@ void OfflineSession::handleAreaTrigger(const Bytes& data, uint32_t nowMs) {
     if (!t) return;   // a message-only trigger: nothing to transfer
     if (t->requiredLevel && world_.playerProfile().level < t->requiredLevel) {
         sendChat(0x0A, 0, "You must be at least level " + std::to_string(t->requiredLevel) + " to enter.");
+        return;
+    }
+    auto requiredItemName = [&](uint32_t entry) {
+        const ItemTemplate* it = data_->item(entry);
+        return it ? it->name : ("item " + std::to_string(entry));
+    };
+    if (t->requiredItem && !world_.playerHasItem(t->requiredItem)) {
+        sendChat(0x0A, 0, "You must have " + requiredItemName(t->requiredItem) + " to enter.");
+        return;
+    }
+    if (t->requiredItem2 && !world_.playerHasItem(t->requiredItem2)) {
+        sendChat(0x0A, 0, "You must have " + requiredItemName(t->requiredItem2) + " to enter.");
+        return;
+    }
+    if (t->requiredQuestDone && !world_.questDone(t->requiredQuestDone)) {
+        std::string title = "the required quest";
+        for (const QuestDef& q : data_->quests)
+            if (q.id == t->requiredQuestDone) { title = q.title; break; }
+        sendChat(0x0A, 0, "You must complete " + title + " first.");
         return;
     }
     // The client has already validated the trigger volume and sent CMSG_AREATRIGGER. Answer with
