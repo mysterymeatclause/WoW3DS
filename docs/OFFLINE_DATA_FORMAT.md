@@ -39,6 +39,27 @@ offset  size  field
 * W3DO v1 is unlabelled Vanilla. A v2 pack without `META` is treated as legacy P6 data and is also
   accepted only as Vanilla; Turtle requires a `META.profileId = "turtle"` pack.
 
+### W3DO v3 - streamed regions
+
+Version 3 keeps the same header and section table but adds:
+
+* `RIDX` - a small region index (`regionTiles`, `mapId`, count, and per region:
+  `id`, `zoneId`, tile bounds, world bounds, spawn count, `SPWN` offset/size, codec);
+* `SPWN` - a container of independent per-region blocks. Each block is either raw or zlib:
+  `u32 count`, then 32 bytes per spawn: `guid, entry, x, y, z, o, respawnMs, elite, pad`.
+* Global catalogs (`CREA`, `ITEM`, `LOOT`, `SPEL`, `QUES`, `BOTS`, `HOST`) remain in the file and
+  are parsed once.
+
+The loader reads only the header, section table, global sections and `RIDX` at startup. It seeks to
+`SPWN + region offset` when a region is needed and keeps a bounded LRU cache. `SPWN` itself is never
+inflated as a whole, so spawn blocks can be split and compressed individually.
+
+`WorldData.spawns` is empty for v3; `WorldData.regions` and `WorldData.pack` are used instead.
+`WorldData.streamed` is true. v1/v2 packs keep the old whole-file `SPWN` list and are still read.
+
+The region `zoneId` is a server-side fallback derived from the zones of quests given by creatures in
+that region; the client's exact zone still comes from `areas_<map>.bin`.
+
 ### `META` - profile and source identity (v2)
 
 ```

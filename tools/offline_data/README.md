@@ -40,6 +40,15 @@ merged dump. Column names are matched through the profile adapter (see `adapters
 both the CamelCase Vanilla schema and the lower_snake_case Turtle schema, including
 `tw_world_`-prefixed table names. Missing columns are reported with the default they trigger.
 
+For SQL input the exporter writes **W3DO v3** by default: global catalogs plus indexed region
+blocks (`RIDX`/`SPWN`). `--pack-version 2` is available for legacy packs, and `--region-tiles N`
+sets the region edge (default 2 tiles = 1066 yd). The runtime reads only global catalogs and the
+near region ring; it never loads the whole world.
+
+`w3doffline --stream-walk [steps] PACK` prints the measured global/cache/active memory, SD read
+times and streaming update times. `--stream-state PACK` checks that a killed/looted creature keeps
+its state across region eviction. See `docs/WORLD_STREAMING_MEASUREMENTS.md`.
+
 SQL parsing uses `sqlglot` for quoted strings, semicolons and positional `INSERT ... VALUES` from
 MariaDB dumps (`python -m pip install -r tools/offline_data/requirements.txt`). Without it the
 exporter falls back to a simpler parser that handles only elementary dumps.
