@@ -21,12 +21,13 @@
 namespace w3n {
 namespace offline {
 
-constexpr uint16_t kSaveVersion = 2;
+constexpr uint16_t kSaveVersion = 3;
 
 struct OfflineSaveData {
     uint32_t version = kSaveVersion;
     uint32_t seed = 0x57334F46u;      // world seed: the same save replays the same spawn rolls
     uint32_t playTimeSec = 0;
+    std::string profileId;            // v3: "vanilla" or "turtle" (empty in v1/v2)
     // Up to four local characters (the glue character screen lists them). 'player' is a working copy
     // of roster[active] for the world; it is written back before saving.
     std::array<CharacterProfile, 4> roster{};

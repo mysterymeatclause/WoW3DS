@@ -38,6 +38,33 @@ static bool offlineGroundAt(float x, float y, float zRef, float* z) {
     return streamerFloorHeight(x, y, zRef, z, nullptr, &held) && !held;
 }
 
+namespace {
+bool copyFile(const char* src, const char* dst) {
+    FILE* in = fopen(src, "rb");
+    if (!in) return false;
+    FILE* out = fopen(dst, "wb");
+    if (!out) { fclose(in); return false; }
+    char buf[4096];
+    size_t n;
+    bool ok = true;
+    while ((n = fread(buf, 1, sizeof buf, in)) > 0)
+        if (fwrite(buf, 1, n, out) != n) { ok = false; break; }
+    fclose(in);
+    if (fclose(out) != 0) ok = false;
+    return ok;
+}
+
+void ensureDir(const std::string& path) { mkdir(path.c_str(), 0777); }
+
+// Vanilla only: keep the old global save as a one-time migration, never expose it to Turtle.
+void migrateLegacyVanillaSave(const w3n::offline::ProfilePaths& p) {
+    if (!p.legacySavePath || !fileExists(p.legacySavePath) || fileExists(p.savePath)) return;
+    if (!copyFile(p.legacySavePath, p.savePath)) return;
+    const std::string bak = std::string(p.savePath) + ".legacy.bak";
+    copyFile(p.legacySavePath, bak.c_str());
+}
+}  // namespace
+
 // A crash that leaves no frame of evidence is expensive: every offline step appends one line to a
 // small file and closes it at once, so even a hard fault leaves a trace on the SD card.
 static void offlineTrace(const char* fmt, ...) {
@@ -70,6 +97,7 @@ void LoginFlow::init() {
             else if (k == "log") logOn_ = atoi(v.c_str()) != 0;
             else if (k == "realm") lastRealm_ = v;
             else if (k == "character") lastChar_ = v;
+            else if (k == "offline_profile") w3n::offline::parseProfileId(v, offlineProfile_);
         }
         fclose(f);
     }
@@ -95,8 +123,9 @@ void LoginFlow::saveConfig() {
     FILE* f = fopen(kCfgPath, "w");
     if (!f) return;
     // The password is never stored.
-    fprintf(f, "server=%s\naccount=%s\nprotocol=%d\nclient=%s\nlog=%d\nrealm=%s\ncharacter=%s\n", server_.c_str(), account_.c_str(),
-            protocol_, turtle_ ? "turtle" : "vanilla", logOn_ ? 1 : 0, lastRealm_.c_str(), lastChar_.c_str());
+    fprintf(f, "server=%s\naccount=%s\nprotocol=%d\nclient=%s\nlog=%d\nrealm=%s\ncharacter=%s\noffline_profile=%s\n",
+            server_.c_str(), account_.c_str(), protocol_, turtle_ ? "turtle" : "vanilla", logOn_ ? 1 : 0,
+            lastRealm_.c_str(), lastChar_.c_str(), w3n::offline::profileKey(offlineProfile_));
     fclose(f);
 }
 
@@ -174,6 +203,11 @@ void LoginFlow::act(GlueAction a) {
         case GlueAction::ToggleLog:
             logOn_ = !logOn_;
             saveConfig();
+            break;
+        case GlueAction::ToggleOfflineProfile:
+            offlineProfile_ = w3n::offline::otherProfile(offlineProfile_);
+            saveConfig();
+            ui_.touched();
             break;
         case GlueAction::DismissMessage:
             model_.message.clear();
@@ -320,51 +354,99 @@ void LoginFlow::enterWorld() {
 // ----------------------------------------------------------------- offline
 bool LoginFlow::startOffline() {
     using ui::tr;
-    offlineTrace("startOffline: entry");
-    perf::event("offline: build %s", kOfflineBuildTag);
-    mkdir(kOfflineDir, 0777);
+    const w3n::offline::ProfilePaths& paths = w3n::offline::profilePaths(offlineProfile_);
+    offlineTrace("startOffline: entry profile=%s", paths.key);
+    perf::event("offline: build %s profile %s", kOfflineBuildTag, paths.key);
+    mkdir("sdmc:/3ds/w3dproto", 0777);
+    mkdir("sdmc:/3ds/w3dproto/profiles", 0777);
+    ensureDir(paths.root);
+    ensureDir(std::string(paths.root) + "/saves");
+    ensureDir(std::string(paths.root) + "/assets");
     std::string err;
     offlineData_ = w3n::offline::WorldData();
     bool loaded = false;
-    if (fileExists(kOfflinePackPath)) {
-        loaded = w3n::offline::loadWorldData(kOfflinePackPath, offlineData_, err);
-    } else if (fileExists(kOfflineSamplePath)) {
-        loaded = w3n::offline::loadWorldData(kOfflineSamplePath, offlineData_, err);
-    } else {
+    const char* packUsed = nullptr;
+    if (fileExists(paths.worldPack)) {
+        packUsed = paths.worldPack;
+        loaded = w3n::offline::loadWorldData(paths.worldPack, offlineData_, err);
+    } else if (fileExists(paths.samplePack)) {
+        packUsed = paths.samplePack;
+        loaded = w3n::offline::loadWorldData(paths.samplePack, offlineData_, err);
+    } else if (offlineProfile_ == w3n::offline::ProfileId::Vanilla && paths.legacyWorldPack &&
+               fileExists(paths.legacyWorldPack)) {
+        packUsed = paths.legacyWorldPack;
+        loaded = w3n::offline::loadWorldData(paths.legacyWorldPack, offlineData_, err);
+    } else if (offlineProfile_ == w3n::offline::ProfileId::Vanilla) {
+        packUsed = "built-in sample";
         loaded = w3n::offline::buildSampleWorldData(offlineData_);
         if (!loaded) err = "the built-in offline sample is invalid";
+    } else {
+        err = std::string("Turtle world pack missing: export a Turtle-labelled W3DO v2 to ") + paths.worldPack +
+              " (a Turtle profile never falls back to the Vanilla sample)";
     }
-    offlineTrace("startOffline: pack=%d creatures=%u spawns=%u err=%s", loaded ? 1 : 0,
-                 (unsigned)offlineData_.creatures.size(), (unsigned)offlineData_.spawns.size(), err.c_str());
+    offlineTrace("startOffline: pack=%d source=%s creatures=%u spawns=%u err=%s", loaded ? 1 : 0,
+                 packUsed ? packUsed : "none", (unsigned)offlineData_.creatures.size(),
+                 (unsigned)offlineData_.spawns.size(), err.c_str());
     if (!loaded) {
         message(std::string(tr("Cannot open the offline world: ", "Не удалось открыть офлайн-мир: ")) + err);
-        phase_ = Phase::Offline;   // fall back to the free-camera map flight
+        phase_ = Phase::Offline;
         return false;
     }
-    offlineSession_.setup(&offlineData_, kOfflineSavePath);
+    // The pack's META identity is authoritative. Legacy v1 / P6-v2 packs have no META and are
+    // accepted only as unlabelled Vanilla; a Turtle profile must never silently use them.
+    const std::string packProfile = offlineData_.profileId;
+    if (!packProfile.empty() && packProfile != paths.key) {
+        message(std::string(tr("This world pack belongs to profile '", "Этот мир принадлежит профилю '")) +
+                packProfile + "', but the selected profile is '" + paths.key + "'.");
+        phase_ = Phase::Offline;
+        return false;
+    }
+    if (offlineProfile_ == w3n::offline::ProfileId::Turtle && packProfile != "turtle") {
+        message(tr("Turtle requires a Turtle-labelled W3DO v2 pack (META.profileId=turtle).",
+                   "Для Turtle нужен W3DO v2 с META.profileId=turtle."));
+        phase_ = Phase::Offline;
+        return false;
+    }
+    if (offlineProfile_ == w3n::offline::ProfileId::Vanilla && packProfile == "turtle") {
+        message(tr("A Turtle world pack cannot be opened in the Vanilla profile.",
+                   "Мир Turtle нельзя открыть в профиле Vanilla."));
+        phase_ = Phase::Offline;
+        return false;
+    }
+    migrateLegacyVanillaSave(paths);
+    offlineSession_.setup(&offlineData_, paths.savePath, paths.key);
     offlineSession_.setGroundQuery(&offlineGroundAt);
-    if (offlineSession_.world().loadPartyLanguage("sdmc:/3ds/w3dproto/party_en.w3lang"))
-        offlineTrace("startOffline: language package loaded");
+    const char* langPath = paths.languageModel;
+    if (!fileExists(langPath) && offlineProfile_ == w3n::offline::ProfileId::Vanilla &&
+        fileExists("sdmc:/3ds/w3dproto/party_en.w3lang"))
+        langPath = "sdmc:/3ds/w3dproto/party_en.w3lang";
+    if (offlineSession_.world().loadPartyLanguage(langPath))
+        offlineTrace("startOffline: language package loaded (%s)", langPath);
     else
-        offlineTrace("startOffline: language package missing; deterministic templates only");
+        offlineTrace("startOffline: language package missing (%s); deterministic templates only", langPath);
     offlineTrace("startOffline: setup done");
     if (!offlineSession_.open(err)) {
-        // A corrupt save must not lock the player out: move it aside and start a fresh profile.
+        // A corrupt or wrong-profile save must not lock the player out: move it aside and retry.
         const std::string first = err;
-        rename(kOfflineSavePath, "sdmc:/3ds/w3dproto/offline/profile.w3d.corrupt");
-        rename("sdmc:/3ds/w3dproto/offline/profile.w3d.bak", "sdmc:/3ds/w3dproto/offline/profile.w3d.corrupt.bak");
+        const std::string corrupt = std::string(paths.savePath) + ".corrupt";
+        rename(paths.savePath, corrupt.c_str());
+        rename((std::string(paths.savePath) + ".bak").c_str(), (corrupt + ".bak").c_str());
         if (!offlineSession_.open(err)) {
             offlineTrace("startOffline: open failed %s / %s", first.c_str(), err.c_str());
             message(std::string(tr("Offline profile: ", "Офлайн-профиль: ")) + first + " / " + err);
             phase_ = Phase::Offline;
             return false;
         }
-        message(tr("The offline save was unreadable; a new profile was started (profile.w3d.corrupt kept).",
-                   "Файл сохранения повреждён: создан новый профиль (profile.w3d.corrupt)."));
+        message(tr("The offline save was unreadable or belonged to another profile; a new profile was started (corrupt copy kept).",
+                   "Сохранение повреждено или относится к другому профилю: создан новый профиль (копия сохранена)."));
     }
     offlineTrace("startOffline: open ok chars=%u", (unsigned)offlineSession_.characters().size());
-    offlinePolicyLoaded_ = offlinePolicy_.load(kOfflineModelPath);
-    offlineTrace("startOffline: model=%d", offlinePolicyLoaded_ ? 1 : 0);
+    const char* modelPath = paths.aiModel;
+    if (!fileExists(modelPath) && offlineProfile_ == w3n::offline::ProfileId::Vanilla &&
+        fileExists(kOfflineModelPath))
+        modelPath = kOfflineModelPath;
+    offlinePolicyLoaded_ = offlinePolicy_.load(modelPath);
+    offlineTrace("startOffline: model=%d (%s)", offlinePolicyLoaded_ ? 1 : 0, modelPath);
     w3n::offline::setNeuralPolicy(offlinePolicyLoaded_ ? &offlinePolicy_ : nullptr);
     offline_ = true;
     phase_ = Phase::CharSelect;
@@ -375,7 +457,7 @@ bool LoginFlow::startOffline() {
     world_.offlineSetCharacters(offlineSession_.characters());
     ui_.character = 0;
     selectByName(lastChar_);
-    offlineTrace("startOffline: mirrored=%u", (unsigned)world_.characters().size());
+    offlineTrace("startOffline: mirrored=%u profile=%s", (unsigned)world_.characters().size(), paths.key);
     ui_.touched();
     offlineTrace("startOffline: done");
     return true;
@@ -709,6 +791,7 @@ void LoginFlow::fillModel() {
     model_.chars = &world_.characters();
     model_.texts = &texts_;
     model_.offline = offline_;
+    model_.offlineProfileName = offlineProfile_ == w3n::offline::ProfileId::Turtle ? "World: Turtle" : "World: Vanilla";
     if (phase_ == Phase::CharCreate) {   // the choices of the chosen race / sex, from its CHRS entry
         const uint8_t* blob = nullptr;
         uint32_t size = 0;

@@ -205,9 +205,10 @@ uint8_t fillClassSpells(const WorldData* data, uint8_t cls, std::array<uint32_t,
 }  // namespace
 
 // ---------------------------------------------------------------- setup
-void OfflineSession::setup(const WorldData* data, const char* savePath) {
+void OfflineSession::setup(const WorldData* data, const char* savePath, const char* profileKey) {
     data_ = data;
     savePath_ = savePath ? savePath : "";
+    profileKey_ = profileKey && *profileKey ? profileKey : "vanilla";
     world_.setData(data);
     opened_ = false;
     inWorld_ = false;
@@ -247,7 +248,9 @@ bool OfflineSession::open(std::string& err) {
     if (!data_) { err = "no offline world data"; return false; }
     save_ = OfflineSaveData();
     std::string loadErr;
+    bool loadedSave = false;
     if (offlineSaveExists(savePath_.c_str())) {
+        loadedSave = true;
         if (!loadOffline(savePath_.c_str(), save_, loadErr)) {
             lastError_ = loadErr;
             err = "the offline save could not be read: " + loadErr;
@@ -265,6 +268,21 @@ bool OfflineSession::open(std::string& err) {
         save_.rosterCount = 1;
         save_.active = 0;
         save_.seed = 0x57334F46u;
+    }
+    // Phase 2: a save belongs to one offline profile. Legacy v1/v2 saves have no identity and may
+    // migrate only into Vanilla; Turtle must fail closed before character selection.
+    if (!save_.profileId.empty() && save_.profileId != profileKey_) {
+        err = "the save belongs to offline profile '" + save_.profileId + "', not '" + profileKey_ + "'";
+        lastError_ = err;
+        return false;
+    }
+    if (save_.profileId.empty()) {
+        if (profileKey_ == "turtle" && loadedSave) {
+            err = "legacy save has no profile identity; Turtle requires a Turtle-created save";
+            lastError_ = err;
+            return false;
+        }
+        save_.profileId = profileKey_;
     }
     // Refresh the four companion templates (names/roles/equipment may come from a newer pack) while
     // keeping the progression the player earned.
@@ -471,6 +489,8 @@ void OfflineSession::syncProfiles() {
 bool OfflineSession::save(std::string* errOut) {
     std::string err;
     syncProfiles();
+    save_.version = kSaveVersion;
+    save_.profileId = profileKey_;
     if (save_.playTimeSec == 0) save_.playTimeSec = 1;
     if (!saveOffline(savePath_.c_str(), save_, err)) {
         lastError_ = err;

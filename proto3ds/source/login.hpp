@@ -13,6 +13,7 @@
 #include "glue_ui.hpp"
 #include "offline/offline_data.hpp"
 #include "offline/offline_nn.hpp"
+#include "offline/offline_profile.hpp"
 #include "offline/offline_server.hpp"
 #include "w3d_character.h"
 
@@ -97,6 +98,7 @@ private:
     bool turtle_ = false;   // 6.58: log in as the Turtle WoW 1.18.1 client (build 7272; world 5875)
     bool logOn_ = false;           // login.cfg "log=1": record packets to session.w3dl
     bool offline_ = false;         // the Offline local session is active
+    w3n::offline::ProfileId offlineProfile_ = w3n::offline::ProfileId::Vanilla;
     w3n::offline::OfflineSession offlineSession_;
     w3n::offline::WorldData offlineData_;
     w3n::offline::NeuralPolicy offlinePolicy_;

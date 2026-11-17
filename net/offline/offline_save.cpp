@@ -198,6 +198,7 @@ bool saveOffline(const char* path, const OfflineSaveData& d, std::string& err) {
         for (uint16_t k : q.items) payload.u16(k);
         payload.u8(q.complete ? 1 : 0);
     }
+    payload.cstr(d.profileId);   // v3 identity (V1/V2 readers stop before this)
     Writer file;
     file.u32(kMagic);
     file.u16(kSaveVersion);
@@ -333,6 +334,10 @@ bool loadFile(const char* path, OfflineSaveData& out, std::string& err) {
         for (uint16_t& k : q.items) k = p.u16();
         q.complete = p.u8() != 0;
         d.quests.push_back(q);
+    }
+    if (ver >= 3) {
+        d.profileId = p.cstr();
+        if (d.profileId.size() > 32) { err = "malformed profile identity"; return false; }
     }
     if (p.bad) { err = "malformed save payload"; return false; }
     out = std::move(d);

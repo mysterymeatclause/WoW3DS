@@ -198,6 +198,11 @@ struct WorldData {
     std::string name;
     uint32_t mapId = 0, zoneId = 0;
     float spawnX = 0, spawnY = 0, spawnZ = 0, spawnO = 0;
+    // W3DO v2 META identity. A v1 / legacy v2 pack has no META and is unlabelled Vanilla.
+    uint16_t metadataVersion = 0;
+    std::string profileId, sourceCore, sourceRevision;
+    uint32_t sourceFingerprint = 0, featureFlags = 0;
+    bool metaPresent = false;
     std::vector<CreatureTemplate> creatures;
     std::vector<Spawn> spawns;
     std::vector<LootTable> loot;

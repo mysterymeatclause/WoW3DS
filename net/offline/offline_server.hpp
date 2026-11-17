@@ -29,7 +29,7 @@ class OfflineSession {
 public:
     using PacketSink = std::function<void(uint16_t opcode, const Bytes& data)>;
 
-    void setup(const WorldData* data, const char* savePath);
+    void setup(const WorldData* data, const char* savePath, const char* profileKey = "vanilla");
     // Load the profile, or create a fresh one. The four companions come from the .w3do templates.
     bool open(std::string& err);
     bool save(std::string* err = nullptr);
@@ -114,6 +114,7 @@ private:
 
     const WorldData* data_ = nullptr;
     std::string savePath_;
+    std::string profileKey_ = "vanilla";
     OfflineSaveData save_;
     std::vector<Character> chars_;
     World world_;

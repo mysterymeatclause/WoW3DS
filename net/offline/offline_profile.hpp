@@ -81,5 +81,14 @@ inline ProfileId otherProfile(ProfileId id) {
     return id == ProfileId::Vanilla ? ProfileId::Turtle : ProfileId::Vanilla;
 }
 
+// Identity policy shared by the login flow and the PC acceptance tests. A pack with no META
+// (W3DO v1 or legacy P6-v2) is unlabelled Vanilla. Turtle only accepts a Turtle-labelled v2 pack.
+inline bool offlineProfileAcceptsPack(ProfileId selected, const char* packProfile, bool metaPresent) {
+    if (selected == ProfileId::Turtle)
+        return metaPresent && packProfile && std::strcmp(packProfile, "turtle") == 0;
+    if (!packProfile || !*packProfile) return true;
+    return std::strcmp(packProfile, "vanilla") == 0;
+}
+
 } // namespace offline
 } // namespace w3n
