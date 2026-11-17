@@ -43,12 +43,16 @@ offset  size  field
 
 Version 3 keeps the same header and section table but adds:
 
-* `RIDX` - a small region index (`regionTiles`, `mapId`, count, and per region:
-  `id`, `zoneId`, tile bounds, world bounds, spawn count, `SPWN` offset/size, codec);
+* `RIDX` - a small region index (`regionTiles`, start `mapId`, count, and per region:
+  `id`, `mapId`, `zoneId`, tile bounds, world bounds, spawn count, `SPWN` offset/size, codec);
 * `SPWN` - a container of independent per-region blocks. Each block is either raw or zlib:
   `u32 count`, then 32 bytes per spawn: `guid, entry, x, y, z, o, respawnMs, elite, pad`.
+* `ATRP` - area-trigger teleports: `id -> targetMap, x, y, z, o, requiredLevel, requiredItem,
+  requiredItem2, requiredQuestDone`. `CMSG_AREATRIGGER` is answered with
+  `SMSG_TRANSFER_PENDING` + `SMSG_NEW_WORLD`; the client swaps `mapN.w3dp` itself.
 * Global catalogs (`CREA`, `ITEM`, `LOOT`, `SPEL`, `QUES`, `BOTS`, `HOST`) remain in the file and
-  are parsed once.
+  are parsed once. `--all-maps` puts every map's spawn regions in the same pack, so crossing a
+  continent does not reload the catalogs.
 
 The loader reads only the header, section table, global sections and `RIDX` at startup. It seeks to
 `SPWN + region offset` when a region is needed and keeps a bounded LRU cache. `SPWN` itself is never

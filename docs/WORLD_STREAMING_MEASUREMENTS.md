@@ -9,12 +9,14 @@ Measured with `w3doffline --stream-walk` / `--stream-state` on the PC-side MinGW
 All v3 packs are built from the pinned SQL sources with `--region-tiles 2`
 (region edge = 2 terrain tiles = 1066.7 yd).
 
-| Pack | File | Global catalogs | Region index | Regions | Spawns |
-|---|---:|---:|---:|---:|---:|
-| Vanilla map 0 | 7,332,513 B | 6,556,145 B | 4,864 B | 101 | 24,091 |
-| Turtle map 0 | 13,084,819 B | 11,949,819 B | 7,264 B | 151 | 35,217 |
-| Vanilla Elwynn tile | 31,613 B | 22,141 B | 64 B | 1 | 288 |
-| v3 sample | 4,808 B | small | small | 1 | 11 |
+| Pack | File | Global catalogs | Region index | Regions | Spawns | Maps | Teleports |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Vanilla all maps | 8,595,641 B | 6,560,149 B | 18,060 B | 347 | 63,120 | 34 | 100 |
+| Turtle all maps | 14,825,107 B | 11,955,743 B | 25,444 B | 489 | 88,805 | 58 | 148 |
+| Vanilla map 0 | 7,332,513 B | 6,556,145 B | 4,864 B | 101 | 24,091 | 1 | 100 |
+| Turtle map 0 | 13,084,819 B | 11,949,819 B | 7,264 B | 151 | 35,217 | 1 | 148 |
+| Vanilla Elwynn tile | 31,613 B | 22,141 B | 64 B | 1 | 288 | 1 | 100 |
+| v3 sample | 4,808 B | small | small | 1 | 11 | 1 | 0 |
 
 The global catalogs dominate the file, not the spawn blocks. A full map-0 pack is 7-13 MB; the
 whole world remains on the SD card and is never read whole.
@@ -23,6 +25,8 @@ whole world remains on the SD card and is never read whole.
 
 | Pack | WorldData resident | Peak process RSS | Pack cache (peak observed) | Open/parse |
 |---|---:|---:|---:|---:|
+| Vanilla all maps | 11,084,613 B | 18,148 KB | 7 regions / 2,601 spawns / 81 KB (first walk) | 8.1 ms |
+| Turtle all maps | 20,030,729 B | 27,432 KB | 9 regions / 3,868 spawns / 120 KB (first walk) | 14.8 ms |
 | Vanilla map 0 | 10,988,033 B | 18,144 KB | 16 regions / 5,183 spawns / 166,656 B | 7.5-8.7 ms |
 | Turtle map 0 | 19,888,621 B | 27,452 KB | 16 regions / 3,344 spawns / 107,808 B | 15.1-17.6 ms |
 | Vanilla tile | 49,670 B | - | 1 region / 288 spawns / 10,008 B | < 1 ms |
@@ -55,12 +59,29 @@ room for SD latency on hardware, which must still be measured from the 3DS trace
 
 ## State preservation
 
-`w3doffline --stream-state` on both full map-0 packs:
+`w3doffline --stream-state` on both full map-0 packs and both all-maps packs:
 
 ```
-STREAM STATE: stateEntries=1 deadSpawnAbsent=yes guid=89833 -> PASS   (Vanilla)
-STREAM STATE: stateEntries=1 deadSpawnAbsent=yes guid=301767 -> PASS  (Turtle)
+STREAM STATE: stateEntries=1 deadSpawnAbsent=yes guid=3515  -> PASS   (Vanilla all maps)
+STREAM STATE: stateEntries=1 deadSpawnAbsent=yes guid=2065  -> PASS   (Turtle all maps)
+STREAM STATE: stateEntries=1 deadSpawnAbsent=yes guid=89833 -> PASS   (Vanilla map 0)
+STREAM STATE: stateEntries=1 deadSpawnAbsent=yes guid=301767 -> PASS  (Turtle map 0)
 ```
+
+## Cross-map teleports
+
+`w3doffline --stream-teleport 78` (Deadmines entrance) on both all-maps packs:
+
+```
+STREAM TELEPORT: teleports=100 targetMap=36 trigger 78 map 0 -> 36, pos -16.4 -383.1 61.8, active=51 -> PASS
+STREAM TELEPORT: teleports=148 targetMap=36 trigger 78 map 0 -> 36, pos -14.6 -385.5 62.5, active=51 -> PASS
+```
+
+The test sends the same `CMSG_AREATRIGGER` the client sends, the offline server answers
+`SMSG_TRANSFER_PENDING` + `SMSG_NEW_WORLD`, `World::teleportTo` clears old-map entities (saving
+their state), and the next streaming update activates the destination map's regions. The client
+then swaps `mapN.w3dp` through its existing `ensureMap()` path. A converted `mapN.w3dp` must exist
+for every destination map; this is an asset-pack requirement, not a world-data limit.
 
 The test kills and loots an active creature, walks to a far region (evicting it), walks back, and
 verifies that the dead/looted state survived and the creature was not respawned. The state table is

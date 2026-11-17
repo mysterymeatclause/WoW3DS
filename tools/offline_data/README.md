@@ -53,9 +53,13 @@ SQL parsing uses `sqlglot` for quoted strings, semicolons and positional `INSERT
 MariaDB dumps (`python -m pip install -r tools/offline_data/requirements.txt`). Without it the
 exporter falls back to a simpler parser that handles only elementary dumps.
 
-`--tiles` also scopes creature templates, loot, items and quests to the selected spawns, because a
-whole merged world exceeds the 3DS loader caps (4 096 creatures, 8 192 items, 4 096 loot tables,
-16 384 spawns, 2 048 quests). Use it for every pack intended for the console.
+`--tiles` still works for v2 packs and for small v3 test slices, because a v2 whole-world pack
+exceeds the old loader caps. v3 does not need it: spawns are read from the region index.
+
+For cross-map play use `--pack-version 3 --all-maps --map 0`: one pack contains the global
+catalogs and the region blocks of every map, and `areatrigger_teleport` supplies
+`SMSG_TRANSFER_PENDING`/`SMSG_NEW_WORLD` destinations. The client still needs `mapN.w3dp` asset
+packs for the destination maps.
 
 The generated import reports are `vanilla_import_report.txt` and `turtle_import_report.txt` at the
 repository root.
