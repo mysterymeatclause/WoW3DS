@@ -67,8 +67,19 @@ bool sectionBytes(const uint8_t* file, size_t size, const Section& s, Bytes& out
     return false;
 }
 
-bool readInfo(Bin& b, WorldData& w) {
-    w.mapId = b.u32();
+bool readMeta(Bin& b, WorldData& w) {
+    w.metadataVersion = b.u16();
+    w.profileId = b.str();
+    w.sourceCore = b.str();
+    w.sourceRevision = b.str();
+    w.sourceFingerprint = b.u32();
+    w.featureFlags = b.u32();
+    if (b.bad || w.metadataVersion < 1 || w.profileId.empty() || w.profileId.size() > 32) return false;
+    w.metaPresent = true;
+    return true;
+}
+
+bool readInfo(Bin& b, WorldData& w) {    w.mapId = b.u32();
     w.zoneId = b.u32();
     w.spawnX = b.f32(); w.spawnY = b.f32(); w.spawnZ = b.f32(); w.spawnO = b.f32();
     w.name = b.str();
@@ -411,6 +422,8 @@ bool loadWorldDataBuffer(const uint8_t* data, size_t size, WorldData& out, std::
         sections[i].size = h.u32();
         sections[i].codec = h.u32();
         if (h.bad) { err = "truncated section table"; return false; }
+        for (uint32_t k = 0; k < i; ++k)
+            if (sections[k].tag == sections[i].tag) { err = "duplicate section in the pack"; return false; }
         if (sections[i].offset < h.pos || sections[i].offset > size || sections[i].size > size) {
             err = "section points outside the file";
             return false;
@@ -423,6 +436,7 @@ bool loadWorldDataBuffer(const uint8_t* data, size_t size, WorldData& out, std::
         Bin b(body.data(), body.size());
         bool ok = true;
         switch (sections[i].tag) {
+            case fourcc("META"): ok = readMeta(b, out); break;
             case fourcc("INFO"): ok = readInfo(b, out); haveInfo = true; break;
             case fourcc("CREA"): ok = readCreatures(b, out); haveCreatures = true; break;
             case fourcc("SPWN"): ok = readSpawns(b, out); haveSpawns = true; break;
@@ -483,6 +497,10 @@ void sampleSpell(WorldData& w, uint32_t id, const char* name, SpellKind kind, ui
 
 bool buildSampleWorldData(WorldData& w) {
     w = WorldData();
+    w.metadataVersion = 1;
+    w.profileId = "vanilla";
+    w.sourceCore = "built-in";
+    w.metaPresent = true;
     w.name = "Northshire Abbey (offline sample)";
     w.mapId = 0;
     w.zoneId = 9;                                  // Northshire Valley

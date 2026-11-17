@@ -34,9 +34,11 @@ import struct
 import sys
 import zlib
 
+from adapters import AdapterError, get_adapter
+
 MAGIC = b"W3DO"
 VERSION = 2
-TAGS = ("INFO", "CREA", "SPWN", "LOOT", "ITEM", "SPEL", "QUES", "BOTS", "HOST")
+TAGS = ("META", "INFO", "CREA", "SPWN", "LOOT", "ITEM", "SPEL", "QUES", "BOTS", "HOST")
 
 
 # --------------------------------------------------------------------------- binary writer
@@ -93,21 +95,79 @@ def read_pack(path):
     if data[:4] != MAGIC:
         raise ValueError("not a W3DO pack")
     version, flags, count = struct.unpack_from("<HHI", data, 4)
+    if version < 1 or version > VERSION or count == 0 or count > 64 or 12 + 16 * count > len(data):
+        raise ValueError("bad W3DO header")
     sections = {}
     for i in range(count):
         tag, off, size, codec = struct.unpack_from("<4sIII", data, 12 + 16 * i)
+        tag = tag.decode("ascii")
+        if tag in sections:
+            raise ValueError(f"duplicate W3DO section {tag}")
+        if off > len(data) or size > len(data) - off:
+            raise ValueError(f"W3DO section {tag} points outside the file")
         body = data[off:off + size]
         if codec == 1:
             body = zlib.decompress(body)
-        sections[tag.decode("ascii")] = body
+        sections[tag] = body
     return version, sections
 
 
+def read_meta(section):
+    """Parse META: u16 version, str profile, str sourceCore, str sourceRevision, u32 fingerprint, u32 flags."""
+    pos = 0
+
+    def u16():
+        nonlocal pos
+        v = struct.unpack_from("<H", section, pos)[0]
+        pos += 2
+        return v
+
+    def u32():
+        nonlocal pos
+        v = struct.unpack_from("<I", section, pos)[0]
+        pos += 4
+        return v
+
+    def s():
+        nonlocal pos
+        n = u16()
+        v = section[pos:pos + n].decode("utf-8")
+        pos += n
+        return v
+
+    return dict(metadata_version=u16(), profile_id=s(), source_core=s(), source_revision=s(),
+                source_fingerprint=u32(), feature_flags=u32())
+
+
+def fnv32(text):
+    h = 2166136261
+    for b in text.encode("utf-8"):
+        h = ((h ^ b) * 16777619) & 0xFFFFFFFF
+    return h
+
+
+def meta_body(profile, source_core, source_revision="", feature_flags=0):
+    if profile not in ("vanilla", "turtle"):
+        raise ValueError("profile must be vanilla or turtle")
+    m = Bin()
+    m.u16(1)
+    m.s(profile)
+    m.s(source_core)
+    m.s(source_revision)
+    m.u32(fnv32(f"{profile}|{source_core}|{source_revision}"))
+    m.u32(feature_flags)
+    return m.b
+
+
 # --------------------------------------------------------------------------- sample data
-def build_sample():
+def build_sample(profile="vanilla", synthetic=False):
     """The same readable Northshire dataset the C++ fallback builds (net/offline/offline_data.cpp)."""
     sec = {}
-    name = "Northshire Abbey (offline sample)"
+    if profile == "turtle" and not synthetic:
+        raise ValueError("a Turtle-labelled sample is synthetic; pass --synthetic explicitly")
+    source = "synthetic-turtle" if profile == "turtle" else "built-in-sample"
+    sec["META"] = meta_body(profile, source, "offline-sample")
+    name = "Turtle WoW (synthetic test pack)" if profile == "turtle" else "Northshire Abbey (offline sample)"
 
     info = Bin()
     info.u32(0)          # map: Eastern Kingdoms
@@ -619,6 +679,20 @@ def build_from_sql(tables, map_id, bounds, report):
 # --------------------------------------------------------------------------- validation
 def validate_sections(sec, report, version=2):
     """Independent referential-integrity pass over a written pack (the --verify mode)."""
+    if "META" in sec:
+        try:
+            meta = read_meta(sec["META"])
+            report["meta"] = meta
+            if meta["profile_id"] not in ("vanilla", "turtle"):
+                report["errors"].append(f"META: unknown profile '{meta['profile_id']}'")
+            if meta["metadata_version"] < 1:
+                report["errors"].append("META: metadata_version must be >= 1")
+            if not meta["source_core"]:
+                report["errors"].append("META: source_core is empty")
+        except Exception as exc:
+            report["errors"].append(f"META: malformed ({exc})")
+    elif version >= 2:
+        report["errors"].append("META: v2 pack has no META section")
     class Cur:
         def __init__(self, b):
             self.b = b
@@ -763,6 +837,12 @@ def write_report(path, report):
     lines = ["offline world pack report", "==========================", ""]
     if report.get("counts"):
         lines.append("counts: " + ", ".join(f"{k}={v}" for k, v in report["counts"].items()))
+    if report.get("profile"):
+        lines.append(f"profile: {report['profile']}")
+    if report.get("meta"):
+        m = report["meta"]
+        lines.append(f"meta: profile={m['profile_id']} core={m['source_core']} revision={m['source_revision']} "
+                     f"fingerprint={m['source_fingerprint']:08x} flags={m['feature_flags']}")
     lines.append("")
     lines.append(f"errors: {len(report['errors'])}")
     lines += ["  " + e for e in report["errors"][:200]]
@@ -783,6 +863,9 @@ def main():
     ap.add_argument("--compress", action="store_true")
     ap.add_argument("--report", metavar="FILE")
     ap.add_argument("--verify", metavar="PACK", help="re-read a pack and validate it")
+    ap.add_argument("--profile", choices=("vanilla", "turtle"), default="vanilla")
+    ap.add_argument("--synthetic", action="store_true", help="explicitly label a Turtle sample as synthetic")
+    ap.add_argument("--revision", default="", help="optional source database/core revision")
     args = ap.parse_args()
 
     if args.verify:
@@ -792,6 +875,8 @@ def main():
         report["errors"] += [f"missing section {t}" for t in missing]
         if not missing:
             validate_sections(sec, report, version)
+        if report.get("meta"):
+            report["profile"] = report["meta"]["profile_id"]
         errs = write_report(args.verify + ".report.txt", report)
         print(f"verified {args.verify} (version {version}): {len(errs)} errors")
         return 1 if errs else 0
@@ -799,18 +884,26 @@ def main():
     out = args.out or (args.sample if args.sample else None)
     if not out:
         ap.error("either --sample OUT or --sql DIR --out OUT is required")
-    report = {"errors": [], "warn": []}
+    report = {"errors": [], "warn": [], "profile": args.profile}
     if args.sample:
-        sec = build_sample()
+        if args.profile == "turtle" and not args.synthetic:
+            ap.error("a Turtle-labelled sample is synthetic: pass --synthetic explicitly")
+        sec = build_sample(args.profile, args.synthetic)
         report["counts"] = dict(creatures=5, spawns=11, items=12, spells=15, quests=1)
     else:
-        tables = load_sql_tables(args.sql)
-        if not tables:
+        raw_tables = load_sql_tables(args.sql)
+        if not raw_tables:
             ap.error(f"no SQL tables found in {args.sql}")
+        adapter = get_adapter(args.profile)
+        try:
+            tables = adapter.normalize(raw_tables)
+        except AdapterError as exc:
+            ap.error(str(exc))
         for required in ("creature_template", "creature"):
             if required not in tables:
                 report["warn"].append(f"table '{required}' not found: that section will be empty")
         sec = build_from_sql(tables, args.map, args.tiles, report)
+        sec["META"] = meta_body(args.profile, adapter.source_family, args.revision)
 
     write_pack(out, sec, compress=args.compress)
     version, back = read_pack(out)
