@@ -28,6 +28,8 @@ Format (little-endian, docs/OFFLINE_DATA_FORMAT.md):
   sections: u32 tag, u32 offset, u32 size, u32 codec (0 raw, 1 zlib)
 """
 import argparse
+import json
+import math
 import os
 import re
 import struct
@@ -44,8 +46,8 @@ except Exception:  # the fallback parser still handles simple dumps
 from adapters import AdapterError, get_adapter
 
 MAGIC = b"W3DO"
-VERSION = 2
-TAGS = ("META", "INFO", "CREA", "SPWN", "LOOT", "ITEM", "SPEL", "QUES", "BOTS", "HOST")
+VERSION = 3
+TAGS = ("META", "INFO", "CREA", "SPWN", "RIDX", "LOOT", "ITEM", "SPEL", "QUES", "BOTS", "HOST")
 
 
 # --------------------------------------------------------------------------- binary writer
@@ -74,11 +76,11 @@ class Bin:
         self.b += raw
 
 
-def write_pack(out_path, sections, compress=False):
+def write_pack(out_path, sections, compress=False, version=VERSION, no_compress=()):
     tags = [t for t in TAGS if t in sections]
     header = bytearray()
     header += MAGIC
-    header += struct.pack("<HH", VERSION, 0)
+    header += struct.pack("<HH", version, 0)
     header += struct.pack("<I", len(tags))
     table_size = 16 * len(tags)
     offset = len(header) + table_size
@@ -86,9 +88,10 @@ def write_pack(out_path, sections, compress=False):
     bodies = bytearray()
     for tag in tags:
         raw = bytes(sections[tag])
-        stored = zlib.compress(raw, 9) if compress else raw
+        use_compress = compress and tag not in no_compress
+        stored = zlib.compress(raw, 9) if use_compress else raw
         table += tag.encode("ascii")
-        table += struct.pack("<III", offset, len(stored), 1 if compress else 0)
+        table += struct.pack("<III", offset, len(stored), 1 if use_compress else 0)
         bodies += stored
         offset += len(stored)
     with open(out_path, "wb") as f:
@@ -832,6 +835,7 @@ def build_from_sql(tables, map_id, bounds, report):
 
     # ---- spawns (optionally clipped to a tile rectangle: 64 tiles per continent)
     sp_rows = []
+    synthetic_guids = 0
     for row in spawns:
         entry = int(get(row, "id", "entry", default=0) or 0)
         if entry not in known_creatures:
@@ -849,12 +853,19 @@ def build_from_sql(tables, map_id, bounds, report):
             if not (bounds[0] <= tx <= bounds[2] and bounds[1] <= ty <= bounds[3]):
                 continue
         respawn = int(get(row, "spawntimesecs", "spawntimesecsmin", "spawntime", default=25) or 25) * 1000
-        sp_rows.append((entry, x, y, z, o, max(5000, respawn)))
+        guid = int(get(row, "guid", "Guid", default=0) or 0)
+        if not guid:
+            guid = 0x40000000 | (len(sp_rows) + 1)
+            synthetic_guids += 1
+        sp_rows.append((guid, entry, x, y, z, o, max(5000, respawn)))
+    if synthetic_guids:
+        report["warn"].append(f"{synthetic_guids} spawns had no guid; stable synthetic ids were used")
     spb = Bin()
     spb.u32(len(sp_rows))
-    for (entry, x, y, z, o, respawn) in sp_rows:
+    for (_guid, entry, x, y, z, o, respawn) in sp_rows:
         spb.u32(entry); spb.f32(x); spb.f32(y); spb.f32(z); spb.f32(o); spb.u32(respawn); spb.u8(0)
     sec["SPWN"] = spb.b
+    report["spawn_records"] = sp_rows
 
     # ---- loot tables
     by_table = {}
@@ -964,6 +975,144 @@ def build_from_sql(tables, map_id, bounds, report):
                 f"pack {name} {report['counts'][name]} exceeds loader cap {report['caps'][name]}; "
                 "use --tiles to export a loadable zone subset")
     return sec
+
+
+# --------------------------------------------------------------------------- v3 regions
+def _spawn_tile(x, y):
+    tx = int(math.floor(32.0 - y / 533.3333))
+    ty = int(math.floor(32.0 - x / 533.3333))
+    return max(0, min(63, tx)), max(0, min(63, ty))
+
+
+def _entry_zone_map(tables):
+    """Approximate a zone id for each creature entry from the zones of its quests.
+
+    This uses only imported SQL data: quest_template.ZoneOrSort for quests whose giver is the
+    creature. It is a server-side fallback; the client's exact zone comes from areas_<map>.bin.
+    """
+    zones = {}
+    for row in tables.get("quest_template", []):
+        qid = int(get(row, "entry", "Entry", default=0) or 0)
+        zone = int(get(row, "ZoneOrSort", "zone_or_sort", default=0) or 0)
+        if qid > 0 and zone > 0:
+            zones[qid] = zone
+    by_entry = {}
+    for row in tables.get("creature_questrelation", []):
+        entry = int(get(row, "id", "creature_id", default=0) or 0)
+        qid = int(get(row, "quest", default=0) or 0)
+        zone = zones.get(qid)
+        if entry and zone:
+            by_entry.setdefault(entry, {}).setdefault(zone, 0)
+            by_entry[entry][zone] += 1
+    return by_entry
+
+
+def build_region_pack(tables, spawn_records, map_id, region_tiles, zone_overrides, compress_regions, report):
+    """Split spawns into v3 region blocks and return (SPWN container, RIDX, region metadata)."""
+    region_tiles = max(1, min(64, int(region_tiles)))
+    by_entry = _entry_zone_map(tables)
+    groups = {}
+    for (guid, entry, x, y, z, o, respawn) in spawn_records:
+        tx, ty = _spawn_tile(x, y)
+        rx, ry = tx // region_tiles, ty // region_tiles
+        groups.setdefault((rx, ry), []).append((guid, entry, x, y, z, o, respawn))
+
+    container = bytearray()
+    index = Bin()
+    index.u32(1)                       # region index version
+    index.u32(region_tiles)
+    index.u32(map_id)
+    index.u32(len(groups))
+    meta = []
+    for (rx, ry), rows in sorted(groups.items()):
+        rows.sort(key=lambda r: r[0])
+        zones = {}
+        for (_g, entry, _x, _y, _z, _o, _r) in rows:
+            for zone, count in by_entry.get(entry, {}).items():
+                zones[zone] = zones.get(zone, 0) + count
+        zone_id = max(zones, key=lambda z: (zones[z], -z)) if zones else 0
+        override = zone_overrides.get(f"{rx},{ry}", zone_overrides.get(f"{rx}:{ry}"))
+        if override is not None:
+            zone_id = int(override)
+
+        block = Bin()
+        block.u32(len(rows))
+        for (guid, entry, x, y, z, o, respawn) in rows:
+            block.u32(guid); block.u32(entry)
+            block.f32(x); block.f32(y); block.f32(z); block.f32(o)
+            block.u32(respawn); block.u16(0); block.u16(0)
+        raw = bytes(block.b)
+        stored = zlib.compress(raw, 9) if compress_regions else raw
+        offset = len(container)
+        container += stored
+
+        tx0, ty0 = rx * region_tiles, ry * region_tiles
+        tx1, ty1 = tx0 + region_tiles - 1, ty0 + region_tiles - 1
+        min_y = (32.0 - (tx1 + 1)) * 533.3333
+        max_y = (32.0 - tx0) * 533.3333
+        min_x = (32.0 - (ty1 + 1)) * 533.3333
+        max_x = (32.0 - ty0) * 533.3333
+        region_id = rx * 256 + ry
+        index.u32(region_id); index.u32(zone_id)
+        index.u16(tx0); index.u16(ty0); index.u16(tx1); index.u16(ty1)
+        index.f32(min_x); index.f32(min_y); index.f32(max_x); index.f32(max_y)
+        index.u32(len(rows)); index.u32(offset); index.u32(len(stored))
+        index.u8(1 if compress_regions else 0); index.u8(0); index.u8(0); index.u8(0)
+        meta.append(dict(id=region_id, rx=rx, ry=ry, zone=zone_id, tx0=tx0, ty0=ty0,
+                         tx1=tx1, ty1=ty1, spawns=len(rows), bytes=len(stored),
+                         min_x=min_x, min_y=min_y, max_x=max_x, max_y=max_y))
+    report["regions"] = meta
+    report["region_tiles"] = region_tiles
+    return bytes(container), bytes(index.b), meta
+
+
+def read_v3_spawns(sections, report=None):
+    """Expand RIDX/SPWN region blocks for PC-side validation and reporting."""
+    if "RIDX" not in sections or "SPWN" not in sections:
+        raise ValueError("v3 pack has no RIDX/SPWN")
+    raw = sections["RIDX"]
+    pos = 0
+    def u32():
+        nonlocal pos
+        v = struct.unpack_from("<I", raw, pos)[0]
+        pos += 4
+        return v
+    def u16():
+        nonlocal pos
+        v = struct.unpack_from("<H", raw, pos)[0]
+        pos += 2
+        return v
+    version, region_tiles, map_id, count = u32(), u32(), u32(), u32()
+    if version != 1 or count > 4096:
+        raise ValueError("bad RIDX header")
+    out = []
+    regions = []
+    for _ in range(count):
+        rid, zone = u32(), u32()
+        tx0, ty0, tx1, ty1 = u16(), u16(), u16(), u16()
+        _minx, _miny, _maxx, _maxy = struct.unpack_from("<ffff", raw, pos); pos += 16
+        spawn_count, off, size = u32(), u32(), u32()
+        codec = raw[pos]; pos += 4
+        body = sections["SPWN"][off:off + size]
+        if codec == 1:
+            body = zlib.decompress(body)
+        if len(body) < 4:
+            raise ValueError(f"region {rid} block is short")
+        n = struct.unpack_from("<I", body, 0)[0]
+        if n != spawn_count or 4 + n * 32 != len(body):
+            raise ValueError(f"region {rid} block size mismatch")
+        for i in range(n):
+            base = 4 + i * 32
+            guid, entry = struct.unpack_from("<II", body, base)
+            x, y, z, o = struct.unpack_from("<ffff", body, base + 8)
+            respawn = struct.unpack_from("<I", body, base + 24)[0]
+            out.append((entry, x, y, z, o, respawn))
+        regions.append(dict(id=rid, zone=zone, spawns=n, bytes=size, offset=off))
+    if report is not None:
+        report["regions"] = regions
+        report["region_tiles"] = region_tiles
+        report["region_count"] = count
+    return out
 
 
 # --------------------------------------------------------------------------- validation
@@ -1138,6 +1287,11 @@ def write_report(path, report):
                      f"fingerprint={m['source_fingerprint']:08x} flags={m['feature_flags']}")
     if report.get("region_filter"):
         lines.append(f"region: {report['region_filter']}")
+    if report.get("region_count") is not None:
+        lines.append(f"regions: {report['region_count']} blocks of {report.get('region_tiles', 0)} tiles, "
+                     f"{report.get('region_spawns', 0)} spawns, {report.get('region_zones', 0)} zone ids")
+    if report.get("spawn_bytes") is not None:
+        lines.append(f"region block bytes: {report['spawn_bytes']}")
     lines.append("")
     lines.append(f"errors: {len(report['errors'])}")
     lines += ["  " + e for e in report["errors"][:200]]
@@ -1180,7 +1334,14 @@ def main():
     ap.add_argument("--profile", choices=("vanilla", "turtle"), default="vanilla")
     ap.add_argument("--synthetic", action="store_true", help="explicitly label a Turtle sample as synthetic")
     ap.add_argument("--revision", default="", help="optional source database/core revision")
+    ap.add_argument("--pack-version", type=int, choices=(2, 3), default=None,
+                    help="W3DO version; default 3 for --sql, 2 for --sample")
+    ap.add_argument("--region-tiles", type=int, default=2,
+                    help="v3 region edge in terrain tiles (default 2, i.e. 1066 yd)")
+    ap.add_argument("--zone-map", metavar="FILE",
+                    help="optional JSON map of region 'rx,ry' to zoneId overrides")
     args = ap.parse_args()
+    pack_version = args.pack_version or (2 if args.sample else 3)
 
     if args.verify:
         version, sec = read_pack(args.verify)
@@ -1188,7 +1349,23 @@ def main():
         missing = [t for t in ("INFO", "CREA", "SPWN", "BOTS") if t not in sec]
         report["errors"] += [f"missing section {t}" for t in missing]
         if not missing:
-            validate_sections(sec, report, version)
+            if version >= 3:
+                try:
+                    spawns_v3 = read_v3_spawns(sec, report)
+                except Exception as exc:
+                    report["errors"].append(f"RIDX: {exc}")
+                    spawns_v3 = []
+                if spawns_v3 or not report["errors"]:
+                    flat = Bin()
+                    flat.u32(len(spawns_v3))
+                    for (entry, x, y, z, o, respawn) in spawns_v3:
+                        flat.u32(entry); flat.f32(x); flat.f32(y); flat.f32(z)
+                        flat.f32(o); flat.u32(respawn); flat.u8(0)
+                    sec = dict(sec)
+                    sec["SPWN"] = bytes(flat.b)
+                    validate_sections(sec, report, 2)
+            else:
+                validate_sections(sec, report, version)
         if report.get("meta"):
             report["profile"] = report["meta"]["profile_id"]
         errs = write_report(args.verify + ".report.txt", report)
@@ -1204,6 +1381,7 @@ def main():
             ap.error("a Turtle-labelled sample is synthetic: pass --synthetic explicitly")
         sec = build_sample(args.profile, args.synthetic)
         report["counts"] = dict(creatures=5, spawns=11, items=12, spells=15, quests=1)
+        pack_version = 2
     else:
         raw_tables = load_sql_tables(args.sql)
         if not raw_tables:
@@ -1219,12 +1397,36 @@ def main():
         report["schema_missing"] = adapter.validate_columns(tables)
         sec = build_from_sql(tables, args.map, args.tiles, report)
         sec["META"] = meta_body(args.profile, adapter.source_family, args.revision)
-
-    write_pack(out, sec, compress=args.compress)
+        if pack_version >= 3:
+            zone_overrides = {}
+            if args.zone_map:
+                loaded = json.loads(open(args.zone_map, "r", encoding="utf-8").read())
+                zone_overrides = loaded.get("regions", loaded)
+            spawn_records = report.pop("spawn_records", [])
+            container, index, regions = build_region_pack(
+                tables, spawn_records, args.map, args.region_tiles, zone_overrides,
+                args.compress, report)
+            sec["SPWN"] = container
+            sec["RIDX"] = index
+            report["region_count"] = len(regions)
+            report["region_spawns"] = sum(r["spawns"] for r in regions)
+            report["spawn_bytes"] = len(container)
+            report["region_zones"] = len({r["zone"] for r in regions if r["zone"]})
+    write_pack(out, sec, compress=args.compress, version=pack_version,
+               no_compress=("SPWN",) if pack_version >= 3 else ())
     version, back = read_pack(out)
+    if version >= 3:
+        spawns_v3 = read_v3_spawns(back, report)
+        flat = Bin()
+        flat.u32(len(spawns_v3))
+        for (entry, x, y, z, o, respawn) in spawns_v3:
+            flat.u32(entry); flat.f32(x); flat.f32(y); flat.f32(z)
+            flat.f32(o); flat.u32(respawn); flat.u8(0)
+        back = dict(back)
+        back["SPWN"] = bytes(flat.b)
     report["errors"] += [f"missing section {t}" for t in ("INFO", "CREA", "SPWN", "BOTS") if t not in back]
     if not report["errors"]:
-        validate_sections(back, report, version)
+        validate_sections(back, report, 2 if version >= 3 else version)
     report_path = args.report or (out + ".report.txt")
     errs = write_report(report_path, report)
     print(f"wrote {out} ({os.path.getsize(out)} bytes); report: {report_path}; {len(errs)} errors, "
