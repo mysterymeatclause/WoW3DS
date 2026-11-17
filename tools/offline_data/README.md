@@ -17,7 +17,41 @@ Northshire sample.
 A ready-made sample is checked in as `tools/offline_data/sample/northshire.w3do` (the same dataset the
 compiled-in fallback and the automated tests use, 3 088 bytes).
 
-## From a Vanilla server database
+## From a real Vanilla server database
+
+The real-source pipeline is pinned and reproducible:
+
+```bash
+python tools/offline_data/fetch_sources.py
+python tools/offline_data/import_sql_profiles.py --client <mariadb> --host 127.0.0.1 --port 3307
+python tools/offline_data/export_offline_data.py \
+  --sql vanilla_source/export --profile vanilla --map 0 --tiles 32 48 33 49 \
+  --out build/offline/vanilla_elwynn3.w3do
+```
+
+`fetch_sources.py` checks out the exact commits in `sources.lock` rather than the branch head.
+`import_sql_profiles.py` creates the isolated `wow3ds_vanilla` / `wow3ds_turtle` schemas, applies
+all world updates, writes the full/subset dumps and records row/integrity counts. It never imports
+accounts, auth or character data.
+
+The exporter reads the six world tables (`creature_template`, `creature`,
+`creature_loot_template`, `item_template`, `creature_questrelation`, `quest_template`) from the
+merged dump. Column names are matched through the profile adapter (see `adapters/`), which accepts
+both the CamelCase Vanilla schema and the lower_snake_case Turtle schema, including
+`tw_world_`-prefixed table names. Missing columns are reported with the default they trigger.
+
+SQL parsing uses `sqlglot` for quoted strings, semicolons and positional `INSERT ... VALUES` from
+MariaDB dumps (`python -m pip install -r tools/offline_data/requirements.txt`). Without it the
+exporter falls back to a simpler parser that handles only elementary dumps.
+
+`--tiles` also scopes creature templates, loot, items and quests to the selected spawns, because a
+whole merged world exceeds the 3DS loader caps (4 096 creatures, 8 192 items, 4 096 loot tables,
+16 384 spawns, 2 048 quests). Use it for every pack intended for the console.
+
+The generated import reports are `vanilla_import_report.txt` and `turtle_import_report.txt` at the
+repository root.
+
+## From a Vanilla server database (older direct mode)
 
 Put the `.sql` dumps (or a subset with the world data) in one directory:
 

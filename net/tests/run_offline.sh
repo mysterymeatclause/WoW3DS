@@ -64,6 +64,7 @@ fi
 
 echo "== Phase 4 SQL adapter boundary"
 "$PY" "$ROOT/tools/offline_data/test_adapters.py"
+"$PY" "$ROOT/tools/offline_data/test_exporter_sql.py"
 
 echo "== data check and M3 fight"
 "$OUT/w3doffline$EXE" --check "$OUT/offline_sample.w3do"

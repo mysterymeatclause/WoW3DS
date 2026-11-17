@@ -34,6 +34,13 @@ import struct
 import sys
 import zlib
 
+try:
+    import sqlglot
+    from sqlglot import exp as sqlexp
+except Exception:  # the fallback parser still handles simple dumps
+    sqlglot = None
+    sqlexp = None
+
 from adapters import AdapterError, get_adapter
 
 MAGIC = b"W3DO"
@@ -415,22 +422,242 @@ def split_sql_values(text):
     return rows
 
 
+# SQL tables consumed by this exporter. The scanner only materializes these to keep a 140 MB
+# dump manageable; the full merged SQL remains in vanilla_source/ and turtle_source/.
+WANTED_SQL_TABLES = {
+    "creature_template", "creature", "creature_loot_template", "item_template",
+    "creature_questrelation", "quest_template", "reference_loot_template",
+}
+
+
+def _sql_statements(text):
+    """Yield SQL statements, respecting quotes, backticks, comments and parentheses."""
+    i, n = 0, len(text)
+    while i < n:
+        while i < n and text[i] in " \t\r\n":
+            i += 1
+        if i >= n:
+            break
+        if text.startswith("--", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j + 1
+            continue
+        if text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        start = i
+        in_str = in_bt = False
+        depth = 0
+        j = i
+        while j < n:
+            c = text[j]
+            if in_str:
+                if c == "\\":
+                    j += 2
+                    continue
+                if c == "'":
+                    if j + 1 < n and text[j + 1] == "'":
+                        j += 2
+                        continue
+                    in_str = False
+                j += 1
+                continue
+            if in_bt:
+                if c == "`":
+                    in_bt = False
+                j += 1
+                continue
+            if c == "'":
+                in_str = True
+                j += 1
+                continue
+            if c == "`":
+                in_bt = True
+                j += 1
+                continue
+            if c == "-" and j + 1 < n and text[j + 1] == "-":
+                k = text.find("\n", j)
+                j = n if k < 0 else k + 1
+                continue
+            if c == "/" and j + 1 < n and text[j + 1] == "*":
+                k = text.find("*/", j + 2)
+                j = n if k < 0 else k + 2
+                continue
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                depth = max(0, depth - 1)
+            elif c == ";" and depth == 0:
+                j += 1
+                break
+            j += 1
+        yield text[start:j]
+        i = j
+
+
+def _split_top_level(body, sep=","):
+    out, cur = [], []
+    depth = 0
+    in_str = in_bt = False
+    i = 0
+    while i < len(body):
+        c = body[i]
+        if in_str:
+            cur.append(c)
+            if c == "\\" and i + 1 < len(body):
+                cur.append(body[i + 1]); i += 2; continue
+            if c == "'":
+                if i + 1 < len(body) and body[i + 1] == "'":
+                    cur.append("'"); i += 2; continue
+                in_str = False
+            i += 1
+            continue
+        if in_bt:
+            cur.append(c)
+            if c == "`": in_bt = False
+            i += 1
+            continue
+        if c == "'": in_str = True; cur.append(c); i += 1; continue
+        if c == "`": in_bt = True; cur.append(c); i += 1; continue
+        if c == "(": depth += 1
+        elif c == ")": depth = max(0, depth - 1)
+        if c == sep and depth == 0:
+            out.append("".join(cur).strip()); cur = []
+        else:
+            cur.append(c)
+        i += 1
+    if cur: out.append("".join(cur).strip())
+    return out
+
+
+def _create_columns(stmt):
+    m = re.match(r"\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?(\w+)`?\s*\(", stmt, re.I)
+    if not m:
+        return None, None
+    table = m.group(1).lower()
+    open_at = stmt.find("(", m.end() - 1)
+    depth, i = 0, open_at
+    in_str = in_bt = False
+    while i < len(stmt):
+        c = stmt[i]
+        if in_str:
+            if c == "\\": i += 2; continue
+            if c == "'": in_str = False
+            i += 1; continue
+        if in_bt:
+            if c == "`": in_bt = False
+            i += 1; continue
+        if c == "'": in_str = True
+        elif c == "`": in_bt = True
+        elif c == "(": depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                body = stmt[open_at + 1:i]
+                cols = []
+                for part in _split_top_level(body):
+                    pm = re.match(r"\s*`?([A-Za-z_]\w*)`?\s+", part)
+                    if not pm: continue
+                    name = pm.group(1)
+                    if name.upper() in ("PRIMARY", "KEY", "UNIQUE", "CONSTRAINT", "INDEX", "FULLTEXT", "SPATIAL"):
+                        continue
+                    cols.append(name)
+                return table, cols
+        i += 1
+    return table, []
+
+
+def _value(v):
+    if sqlexp is None:
+        return str(v)
+    if isinstance(v, sqlexp.Null):
+        return None
+    if isinstance(v, sqlexp.Literal):
+        return v.this
+    if isinstance(v, sqlexp.Neg):
+        x = _value(v.this)
+        try:
+            return -x
+        except Exception:
+            return str(v)
+    return str(v)
+
+
+def _insert_rows(stmt, table_columns):
+    m = re.match(r"\s*(?:INSERT(?:\s+IGNORE)?|REPLACE)\s+INTO\s+`?(\w+)`?\s*", stmt, re.I)
+    if not m:
+        return None, []
+    table = m.group(1).lower()
+    i = m.end()
+    n = len(stmt)
+    while i < n and stmt[i] in " \t\r\n": i += 1
+    cols = None
+    if i < n and stmt[i] == "(":
+        depth, j = 0, i
+        while j < n:
+            if stmt[j] == "(": depth += 1
+            elif stmt[j] == ")":
+                depth -= 1
+                if depth == 0:
+                    cols = [c.strip().strip("`") for c in _split_top_level(stmt[i + 1:j])]
+                    i = j + 1
+                    break
+            j += 1
+    if cols is None:
+        cols = table_columns.get(table)
+    if not cols:
+        return table, []
+    if sqlglot is not None:
+        try:
+            parsed = sqlglot.parse_one(stmt, read="mysql")
+            body = parsed.expression
+            tuples = getattr(body, "expressions", None)
+            if tuples and hasattr(tuples[0], "expressions"):
+                rows = []
+                for tup in tuples:
+                    values = [_value(v) for v in tup.expressions]
+                    if len(values) == len(cols):
+                        rows.append(dict(zip(cols, values)))
+                return table, rows
+        except Exception:
+            pass
+    vm = re.search(r"\bVALUES\b", stmt[i:], re.I)
+    if not vm:
+        return table, []
+    body = stmt[i + vm.end():]
+    rows = []
+    for values in split_sql_values(body):
+        if len(values) != len(cols):
+            continue
+        rows.append(dict(zip(cols, values)))
+    return table, rows
+
+
 def load_sql_tables(directory):
+    """Read the exporter's tables from MySQL/MariaDB dumps.
+
+    Handles explicit column lists (Vanilla dumps) and positional INSERTs (Turtle/MariaDB base
+    dumps), quoted semicolons inside names/details, backticks, multi-row VALUES and comments.
+    """
     tables = {}
+    table_columns = {}
     for fn in sorted(os.listdir(directory)):
         if not fn.lower().endswith(".sql"):
             continue
         path = os.path.join(directory, fn)
         text = open(path, "r", encoding="utf-8", errors="replace").read()
-        for m in re.finditer(r"INSERT\s+INTO\s+`?(\w+)`?\s*\(([^)]*)\)\s*VALUES\s*(.*?);", text, re.S | re.I):
-            table = m.group(1).lower()
-            cols = [c.strip().strip("`") for c in m.group(2).split(",")]
-            rows = split_sql_values(m.group(3))
-            dst = tables.setdefault(table, [])
-            for r in rows:
-                if len(r) != len(cols):
-                    continue
-                dst.append(dict(zip(cols, r)))
+        for stmt in _sql_statements(text):
+            head = stmt.lstrip()
+            upper = head[:24].upper()
+            if upper.startswith("CREATE TABLE"):
+                table, cols = _create_columns(stmt)
+                if table in WANTED_SQL_TABLES and cols:
+                    table_columns[table] = cols
+            elif upper.startswith("INSERT") or upper.startswith("REPLACE"):
+                table, rows = _insert_rows(stmt, table_columns)
+                if table in WANTED_SQL_TABLES and rows:
+                    tables.setdefault(table, []).extend(rows)
     return tables
 
 
@@ -451,6 +678,51 @@ def build_from_sql(tables, map_id, bounds, report):
     questrel = tables.get("creature_questrelation", [])
     quests = tables.get("quest_template", [])
 
+    # A full world is far larger than the 3DS loader caps. When a tile rectangle is requested,
+    # keep only the templates, loot, items and quests reachable from those spawns. The source
+    # rows are filtered, never padded with substitutes.
+    if bounds:
+        scene_spawns = []
+        for row in spawns:
+            if int(get(row, "map", "Map", default=map_id) or map_id) != map_id:
+                continue
+            x = float(get(row, "position_x", "pos_x", default=0) or 0)
+            y = float(get(row, "position_y", "pos_y", default=0) or 0)
+            tx = 32.0 - y / 533.3333
+            ty = 32.0 - x / 533.3333
+            if bounds[0] <= tx <= bounds[2] and bounds[1] <= ty <= bounds[3]:
+                scene_spawns.append(row)
+        scene_entries = {int(get(r, "id", "entry", default=0) or 0) for r in scene_spawns}
+        scene_entries.discard(0)
+        spawns = scene_spawns
+        creatures = [c for c in creatures
+                     if int(get(c, "entry", default=0) or 0) in scene_entries]
+        scene_loot = {int(get(c, "lootid", "loot_id", "LootId", default=0) or 0)
+                      for c in creatures}
+        scene_loot.discard(0)
+        loot = [l for l in loot if int(get(l, "entry", default=0) or 0) in scene_loot]
+        scene_items = {int(get(l, "item", default=0) or 0) for l in loot
+                       if int(get(l, "mincountOrRef", "mincount", default=1) or 1) >= 0}
+        scene_items.discard(0)
+        scene_quests = {int(get(r, "quest", default=0) or 0) for r in questrel
+                        if int(get(r, "id", "creature_id", default=0) or 0) in scene_entries}
+        scene_quests.discard(0)
+        quests = [q for q in quests
+                  if int(get(q, "entry", default=0) or 0) in scene_quests]
+        for q in quests:
+            for n in range(1, 5):
+                scene_items.add(int(get(q, f"ReqItemId{n}", f"req_item_id{n}", default=0) or 0))
+                scene_items.add(int(get(q, f"RewItemId{n}", f"rew_item_id{n}", default=0) or 0))
+            for n in range(1, 7):
+                scene_items.add(int(get(q, f"RewChoiceItemId{n}", f"rew_choice_item_id{n}", default=0) or 0))
+        scene_items.discard(0)
+        items = [i for i in items
+                 if int(get(i, "entry", "Entry", default=0) or 0) in scene_items]
+        report["region_filter"] = (
+            f"tiles {bounds[0]} {bounds[1]} {bounds[2]} {bounds[3]}: "
+            f"{len(scene_spawns)} spawns, {len(creatures)} templates, {len(loot)} loot rows, "
+            f"{len(items)} items, {len(quests)} quests")
+
     # ---- items used by loot and the four bots
     item_rows = []
     for row in items:
@@ -470,7 +742,7 @@ def build_from_sql(tables, map_id, bounds, report):
         item_rows.append(dict(
             entry=entry, name=str(get(row, "name", default=f"Item {entry}")),
             desc=str(get(row, "description", default="")),
-            display=int(get(row, "displayid", "display_id", default=0) or 0),
+            display=int(get(row, "displayid", "display_id", "DisplayInfoID", default=0) or 0),
             quality=int(get(row, "Quality", "quality", default=1) or 1),
             inv=inv, ilvl=int(get(row, "ItemLevel", "item_level", default=1) or 1),
             req=int(get(row, "RequiredLevel", "required_level", default=0) or 0),
@@ -485,7 +757,7 @@ def build_from_sql(tables, map_id, bounds, report):
             mask=int(get(row, "AllowableClass", "allowable_class", default=0) or 0),
             skill=int(get(row, "RequiredSkill", "required_skill", default=0) or 0),
             skill_rank=int(get(row, "RequiredSkillRank", "required_skill_rank", default=0) or 0),
-            unique=int(get(row, "max_count", "unique", default=0) or 0),
+            unique=int(get(row, "max_count", "maxcount", "unique", default=0) or 0),
             bind=int(get(row, "bonding", "bind_type", default=0) or 0),
             block=int(get(row, "block", default=0) or 0),
             st=(stat_by_type.get(4, 0), stat_by_type.get(3, 0), stat_by_type.get(7, 0),
@@ -512,33 +784,33 @@ def build_from_sql(tables, map_id, bounds, report):
         entry = int(get(row, "entry", default=0) or 0)
         if not entry:
             continue
-        mn = int(get(row, "minlevel", "min_level", default=1) or 1)
-        mx = int(get(row, "maxlevel", "max_level", default=mn) or mn)
-        hp = int(get(row, "minhealth", "health_min", "minhealth", default=0) or 0)
+        mn = int(get(row, "minlevel", "min_level", "level_min", default=1) or 1)
+        mx = int(get(row, "maxlevel", "max_level", "level_max", default=mn) or mn)
+        hp = int(get(row, "minhealth", "health_min", "MinLevelHealth", default=0) or 0)
         if not hp:
-            hp = int(get(row, "maxhealth", "health_max", default=100) or 100)
-        mana = int(get(row, "minmana", "mana_min", default=0) or 0)
-        dmg_min = int(get(row, "mindmg", "dmg_min", default=2) or 2)
-        dmg_max = int(get(row, "maxdmg", "dmg_max", default=4) or 4)
+            hp = int(get(row, "maxhealth", "health_max", "MaxLevelHealth", default=100) or 100)
+        mana = int(get(row, "minmana", "mana_min", "MinLevelMana", default=0) or 0)
+        dmg_min = int(float(get(row, "mindmg", "dmg_min", "MinMeleeDmg", default=2) or 2))
+        dmg_max = int(float(get(row, "maxdmg", "dmg_max", "MaxMeleeDmg", default=4) or 4))
         templates.append(dict(
             entry=entry, name=str(get(row, "name", default=f"Creature {entry}")),
             subname=str(get(row, "subname", default="") or ""),
-            display=int(get(row, "display_id1", "displayid", "modelid1", default=0) or 0),
+            display=int(get(row, "display_id1", "displayid", "modelid1", "ModelId1", default=0) or 0),
             minlvl=mn, maxlvl=mx,
-            faction=int(get(row, "faction", "faction_a", default=0) or 0),
+            faction=int(get(row, "faction", "faction_a", "FactionAlliance", "FactionHorde", default=0) or 0),
             hp=max(1, hp), armor=int(get(row, "armor", default=0) or 0),
             xp=0,
             dmg_min=max(1, dmg_min), dmg_max=max(1, dmg_max),
-            attack=int(get(row, "baseattacktime", "attack_time", default=2000) or 2000),
+            attack=int(get(row, "baseattacktime", "attack_time", "MeleeBaseAttackTime", default=2000) or 2000),
             pt=0, power=mana,
             rank=int(get(row, "rank", default=0) or 0),
-            ctype=int(get(row, "type", "creature_type", default=7) or 7),
-            npc=int(get(row, "npcflag", "npc_flags", default=0) or 0),
+            ctype=int(get(row, "type", "creature_type", "CreatureType", default=7) or 7),
+            npc=int(get(row, "npcflag", "npc_flags", "NpcFlags", default=0) or 0),
             scale=float(get(row, "scale", default=1.0) or 1.0),
-            speed=float(get(row, "speed_run", default=1.14286) or 1.14286) * 7.0,
-            aggro=float(get(row, "aggro_range", default=12.0) or 12.0),
+            speed=float(get(row, "speed_run", "SpeedRun", default=1.14286) or 1.14286) * 7.0,
+            aggro=float(get(row, "aggro_range", "detection_range", "DetectionRange", default=12.0) or 12.0),
             reach=1.5, bound=0.5,
-            loot=int(get(row, "lootid", "loot_id", default=0) or 0),
+            loot=int(get(row, "lootid", "loot_id", "LootId", default=0) or 0),
             abilities=[]))
     known_creatures = {t["entry"] for t in templates}
     cb = Bin()
@@ -570,7 +842,7 @@ def build_from_sql(tables, map_id, bounds, report):
             ty = 32.0 - x / 533.3333
             if not (bounds[0] <= tx <= bounds[2] and bounds[1] <= ty <= bounds[3]):
                 continue
-        respawn = int(get(row, "spawntimesecs", "spawntime", default=25) or 25) * 1000
+        respawn = int(get(row, "spawntimesecs", "spawntimesecsmin", "spawntime", default=25) or 25) * 1000
         sp_rows.append((entry, x, y, z, o, max(5000, respawn)))
     spb = Bin()
     spb.u32(len(sp_rows))
@@ -585,11 +857,15 @@ def build_from_sql(tables, map_id, bounds, report):
         item = int(get(row, "item", "Item", default=0) or 0)
         if not entry or not item:
             continue
+        mn = int(get(row, "mincountOrRef", "mincount", default=1) or 1)
+        if mn < 0:
+            report.setdefault("reference_loot", 0)
+            report["reference_loot"] += 1
+            continue
         if item not in known_items:
             report["warn"].append(f"loot {entry} references unknown item {item}")
             continue
         chance = float(get(row, "ChanceOrQuestChance", "chance", default=0) or 0)
-        mn = int(get(row, "mincountOrRef", "mincount", default=1) or 1)
         mx = int(get(row, "maxcount", default=mn) or mn)
         cls = item_class.get(item, 2)
         if chance < 0:
@@ -636,13 +912,13 @@ def build_from_sql(tables, map_id, bounds, report):
                         "ReqItemCount1", "req_item_count1", default=1) or 1)
         qrows.append(dict(id=qid, title=str(get(row, "Title", default=f"Quest {qid}")),
                           details=str(get(row, "Details", default="")),
-                          comp=str(get(row, "CompletionText", default="")),
+                          comp=str(get(row, "CompletionText", "EndText", "OfferRewardText", default="")),
                           level=int(get(row, "QuestLevel", "quest_level", default=1) or 1),
                           giver=giver, kind=kind, target=target, count=count, text=text,
-                          xp=int(get(row, "RewardXP", "reward_xp", default=0) or 0),
-                          money=int(get(row, "RewardMoney", "reward_money", default=0) or 0),
-                          items=[int(get(row, f"RewardItem{i}", default=0) or 0) for i in (1, 2, 3)],
-                          counts=[int(get(row, f"RewardAmount{i}", default=1) or 1) for i in (1, 2, 3)]))
+                          xp=int(get(row, "RewardXP", "RewXP", "reward_xp", default=0) or 0),
+                          money=max(0, int(get(row, "RewardMoney", "RewOrReqMoney", "reward_money", default=0) or 0)),
+                          items=[int(get(row, f"RewardItem{i}", f"RewItemId{i}", default=0) or 0) for i in (1, 2, 3)],
+                          counts=[int(get(row, f"RewardAmount{i}", f"RewItemCount{i}", default=1) or 1) for i in (1, 2, 3)]))
     qb = Bin()
     qb.u32(len(qrows))
     for q in qrows:
@@ -673,6 +949,12 @@ def build_from_sql(tables, map_id, bounds, report):
     sec["HOST"] = build_sample()["HOST"]
     report["counts"] = dict(items=len(item_rows), creatures=len(templates), spawns=len(sp_rows),
                             loot=len(by_table), quests=len(qrows))
+    report["caps"] = dict(creatures=4096, spawns=16384, loot=4096, items=8192, quests=2048)
+    for name in ("creatures", "spawns", "loot", "items", "quests"):
+        if report["counts"][name] > report["caps"][name]:
+            report["warn"].append(
+                f"pack {name} {report['counts'][name]} exceeds loader cap {report['caps'][name]}; "
+                "use --tiles to export a loadable zone subset")
     return sec
 
 
@@ -843,11 +1125,32 @@ def write_report(path, report):
         m = report["meta"]
         lines.append(f"meta: profile={m['profile_id']} core={m['source_core']} revision={m['source_revision']} "
                      f"fingerprint={m['source_fingerprint']:08x} flags={m['feature_flags']}")
+    if report.get("region_filter"):
+        lines.append(f"region: {report['region_filter']}")
     lines.append("")
     lines.append(f"errors: {len(report['errors'])}")
     lines += ["  " + e for e in report["errors"][:200]]
     lines.append(f"warnings: {len(report['warn'])}")
+    if report.get("caps") and report.get("counts"):
+        over = [f"{k}={report['counts'][k]}/{report['caps'][k]}"
+                for k in ("creatures", "spawns", "loot", "items", "quests")
+                if report["counts"].get(k, 0) > report["caps"][k]]
+        if over:
+            lines.append("loader caps exceeded: " + ", ".join(over))
+    if report.get("reference_loot"):
+        lines.append(f"reference loot rows skipped (mincountOrRef<0): {report['reference_loot']}")
+    if report["warn"]:
+        unknown_items = sum(1 for w in report["warn"] if "unknown item" in w)
+        unknown_creatures = sum(1 for w in report["warn"] if "unknown creature" in w)
+        unknown_abilities = sum(1 for w in report["warn"] if "unknown ability" in w)
+        other = len(report["warn"]) - unknown_items - unknown_creatures - unknown_abilities
+        lines.append(f"warning categories: unknown item={unknown_items}, unknown creature={unknown_creatures}, "
+                     f"unknown ability={unknown_abilities}, other={other}")
     lines += ["  " + w for w in report["warn"][:200]]
+    if report.get("schema_missing"):
+        lines.append("missing mapped columns (exporter defaults are used, no values invented):")
+        for table, fields in sorted(report["schema_missing"].items()):
+            lines.append(f"  {table}: {', '.join(fields)}")
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     return report["errors"]
@@ -902,6 +1205,7 @@ def main():
         for required in ("creature_template", "creature"):
             if required not in tables:
                 report["warn"].append(f"table '{required}' not found: that section will be empty")
+        report["schema_missing"] = adapter.validate_columns(tables)
         sec = build_from_sql(tables, args.map, args.tiles, report)
         sec["META"] = meta_body(args.profile, adapter.source_family, args.revision)
 

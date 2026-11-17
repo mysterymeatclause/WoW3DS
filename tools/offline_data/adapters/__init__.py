@@ -1,7 +1,7 @@
 """Profile-aware SQL schema adapters for the WoW3DS offline exporter.
 
-The adapters normalize table names only. Column interpretation and W3DO serialization stay
-in export_offline_data.py until a real Turtle dump is available and its schema can be verified.
+The adapters normalize table names and document the verified column aliases. Column
+interpretation and W3DO serialization stay in export_offline_data.py.
 """
 
 

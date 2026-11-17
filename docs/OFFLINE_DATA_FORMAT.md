@@ -280,34 +280,39 @@ python tools/offline_data/export_offline_data.py --verify offline.w3do
 15 spells, 1 quest, 4 companions. It is the dataset used by the automated tests and as the fallback
 when no exported pack is on the SD card.
 
-### From a Vanilla database dump
+### From a real Vanilla or Turtle world dump
 
-The importer accepts a directory of `.sql` files with `INSERT INTO` statements (vMaNGOS / CMaNGOS
-style; columns are matched by name, so minor schema differences are tolerated):
+Two sources are pinned in `tools/offline_data/sources.lock`:
+
+| Profile | Repository | Pinned commit | Input layout |
+|---|---|---|---|
+| `vanilla` | `classicdb/database` (branch `classic`) | `5df7f7c28debfc8b5660e796505ef36c16b4a0bc` | `Full_DB/*.sql` + `updates/*.sql` |
+| `turtle` | `tortoise-wow/tortoise-wow` (branch `main`) | `48cb227f2cb698920dc2f60eeadd6546243eb75e` | `sql/base/tw_world_*.sql` + `sql/database_updates/world/*.sql` |
 
 ```bash
+python tools/offline_data/fetch_sources.py
+python tools/offline_data/import_sql_profiles.py --client <mariadb> --host 127.0.0.1 --port 3307
 python tools/offline_data/export_offline_data.py \
-  --sql /path/to/vmangos-sql --map 0 --tiles 30 46 34 50 \
-  --out offline.w3do --compress
+  --sql vanilla_source/export --profile vanilla --map 0 --tiles 32 48 33 49 \
+  --out build/offline/vanilla_elwynn3.w3do
 ```
 
-Tables used:
+The importer accepts MariaDB/MySQL dumps with either explicit column lists or positional
+`INSERT ... VALUES`; columns are matched by name through the profile adapter. The six tables used
+are `creature_template`, `creature`, `creature_loot_template`, `item_template`,
+`creature_questrelation` and `quest_template`. Missing columns are listed in the report with the
+exporter default they trigger; no value is invented.
 
-| Table | Used for |
-|---|---|
-| `creature_template` | name, subname, level, health, mana, damage, attack time, armour, faction, NPC flags, display id, loot id |
-| `creature` | spawn position/orientation, map, respawn time |
-| `creature_loot_template` | item, chance, min/max count |
-| `item_template` | name, display, quality, inventory type, damage, delay, armour, stack, prices |
-| `creature_questrelation` | the quest giver of a quest |
-| `quest_template` | title, details, kill/collect objective, rewards |
+The full merged worlds are much larger than the console loader caps (4 096 creatures, 8 192 items,
+4 096 loot tables, 16 384 spawns, 2 048 quests). With `--tiles`, the exporter scopes templates, loot,
+items and quests to the selected spawns, so a zone pack stays loadable. Without `--tiles` it reports
+which caps are exceeded.
 
-The supported spell subset is not read from `spell_template` (its coefficient columns vary between
-cores and are incomplete for the effects this runtime implements). The exporter always emits the
-documented 15-spell subset and validates that every creature ability and companion spell exists.
+`--tiles X0 Y0 X1 Y1` clips spawns to a tile rectangle (64×64 per continent; the test region is
+`32 48 33 49`, Elwynn Forest/Northshire).
 
-`--tiles X0 Y0 X1 Y1` clips spawns to a tile rectangle (64×64 per continent; the default test region is
-`30 46 34 50`, Elwynn Forest/Northshire). Without `--tiles`, every spawn of the map is written.
+Import counts, integrity checks and the exact source/column mapping are written to
+`vanilla_import_report.txt` and `turtle_import_report.txt` at the repository root.
 
 ### Validation report
 

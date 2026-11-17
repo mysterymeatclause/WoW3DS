@@ -13,6 +13,10 @@ proto3ds/extern/OpenDSP/
 
 # offline test output (root build/)
 /build/
+
+# pinned SQL source checkouts (fetched by tools/offline_data/fetch_sources.py)
+/vanilla_source/
+/turtle_source/
 # P7.2 sidecar memory created next to test saves
 /*.w3d.mem
 README.md
