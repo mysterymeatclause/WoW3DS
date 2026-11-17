@@ -686,6 +686,18 @@ def build_from_sql(tables, map_id, bounds, report):
     questrel = tables.get("creature_questrelation", [])
     quests = tables.get("quest_template", [])
 
+    # Creatures whose loot table is made only of reference rows cannot be rolled yet. Do not write
+    # a loot id that the pack cannot resolve; the report keeps the reference-loot count.
+    loot_ids = {}
+    for row in loot:
+        entry = int(get(row, "entry", "lootid", default=0) or 0)
+        if not entry:
+            continue
+        mn = int(get(row, "mincountOrRef", "mincount", default=1) or 1)
+        loot_ids[entry] = loot_ids.get(entry, False) or mn >= 0
+    reference_only_loot = {entry for entry, usable in loot_ids.items() if not usable}
+    missing_loot_ids = 0
+
     # A full world is far larger than the 3DS loader caps. When a tile rectangle is requested,
     # keep only the templates, loot, items and quests reachable from those spawns. The source
     # rows are filtered, never padded with substitutes.
@@ -800,9 +812,17 @@ def build_from_sql(tables, map_id, bounds, report):
             hp = int(get(row, "maxhealth", "health_max", "MaxLevelHealth", default=100) or 100)
         mana = int(get(row, "minmana", "mana_min", "MinLevelMana", default=0) or 0)
         dmg_min = int(float(get(row, "mindmg", "dmg_min", "MinMeleeDmg", default=2) or 2))
-        dmg_max = int(float(get(row, "maxdmg", "dmg_max", "MaxMeleeDmg", default=4) or 4))
+        dmg_max = int(math.ceil(float(get(row, "maxdmg", "dmg_max", "MaxMeleeDmg", default=4) or 4)))
+        if dmg_max < dmg_min:
+            dmg_max = dmg_min
+        creature_loot = int(get(row, "lootid", "loot_id", "LootId", default=0) or 0)
+        if creature_loot and creature_loot not in loot_ids:
+            creature_loot = 0
+            missing_loot_ids += 1
+        if creature_loot in reference_only_loot:
+            creature_loot = 0
         templates.append(dict(
-            entry=entry, name=str(get(row, "name", default=f"Creature {entry}")),
+            entry=entry, name=str(get(row, "name", default=f"Creature {entry}") or f"Creature {entry}"),
             subname=str(get(row, "subname", default="") or ""),
             display=int(get(row, "display_id1", "displayid", "modelid1", "ModelId1", default=0) or 0),
             minlvl=mn, maxlvl=mx,
@@ -819,9 +839,11 @@ def build_from_sql(tables, map_id, bounds, report):
             speed=float(get(row, "speed_run", "SpeedRun", default=1.14286) or 1.14286) * 7.0,
             aggro=float(get(row, "aggro_range", "detection_range", "DetectionRange", default=12.0) or 12.0),
             reach=1.5, bound=0.5,
-            loot=int(get(row, "lootid", "loot_id", "LootId", default=0) or 0),
+            loot=creature_loot,
             abilities=[]))
     known_creatures = {t["entry"] for t in templates}
+    if missing_loot_ids:
+        report["warn"].append(f"{missing_loot_ids} creature templates had a loot id with no table; loot cleared")
     cb = Bin()
     cb.u32(len(templates))
     for t in templates:
@@ -918,10 +940,15 @@ def build_from_sql(tables, map_id, bounds, report):
         req_creature = int(get(row, "ReqCreatureOrGOId1", "req_creature_or_go_id1", default=0) or 0)
         req_item = int(get(row, "ReqItemId1", "req_item_id1", default=0) or 0)
         if req_creature:
-            kind, target = 0, abs(req_creature)
+            target = abs(req_creature)
+            if target not in known_creatures:
+                report["warn"].append(f"quest {qid}: target {target} is not a creature template; skipped")
+                continue
+            kind = 0
             text = str(get(row, "ObjectiveText1", default="") or "slain")
         elif req_item:
-            kind, target = 1, req_item
+            target = req_item
+            kind = 1
             text = str(get(row, "ObjectiveText1", default="") or "collected")
         else:
             continue
@@ -953,7 +980,7 @@ def build_from_sql(tables, map_id, bounds, report):
     # ---- spells: the documented supported subset (same ids as the sample)
     sample = build_sample()
     sec["SPEL"] = sample["SPEL"]
-    sec["BOTS"] = sample["BOTS"]
+    sec["BOTS"] = retarget_bots(sample["BOTS"], {i["entry"] for i in item_rows})
 
     # ---- info from the spawn point
     spawn_x = spawn_y = spawn_z = 0.0
@@ -975,6 +1002,51 @@ def build_from_sql(tables, map_id, bounds, report):
                 f"pack {name} {report['counts'][name]} exceeds loader cap {report['caps'][name]}; "
                 "use --tiles to export a loadable zone subset")
     return sec
+
+
+def retarget_bots(bots, item_entries):
+    """Keep the fixed PartyBot templates but clear equipment the real item catalog does not contain.
+
+    The sample pack's item ids are not all present in classicdb/Turtle. Leaving them in produced
+    validation errors and unresolved gear; zero means "no item", never an invented template.
+    """
+    data = bytes(bots)
+    pos = 0
+    def u8():
+        nonlocal pos
+        v = data[pos]; pos += 1; return v
+    def u16():
+        nonlocal pos
+        v = struct.unpack_from("<H", data, pos)[0]; pos += 2; return v
+    def u32():
+        nonlocal pos
+        v = struct.unpack_from("<I", data, pos)[0]; pos += 4; return v
+    def f32():
+        nonlocal pos
+        v = struct.unpack_from("<f", data, pos)[0]; pos += 4; return v
+    def string():
+        nonlocal pos
+        n = u16(); s = data[pos:pos + n]; pos += n; return s
+    out = Bin()
+    count = u8(); out.u8(count)
+    for _ in range(count):
+        nm = string(); out.s(nm.decode("utf-8", "replace"))
+        for _k in range(8):          # race, class, gender, skin, face, hair style, hair colour, facial hair
+            out.u8(u8())
+        out.u8(u8())                 # role
+        out.u16(u16())               # level
+        out.u32(u32()); out.u32(u32())  # hp, power
+        out.u8(u8())                 # power type
+        out.u32(u32())               # display id
+        spell_count = u8(); out.u8(spell_count)
+        spells = [u32() for _x in range(spell_count)]
+        for s in spells:
+            out.u32(s)
+        eq = [u32() for _x in range(19)]
+        for e in eq:
+            out.u32(e if e in item_entries else 0)
+        out.f32(f32())
+    return bytes(out.b)
 
 
 # --------------------------------------------------------------------------- v3 regions
@@ -1381,7 +1453,24 @@ def main():
             ap.error("a Turtle-labelled sample is synthetic: pass --synthetic explicitly")
         sec = build_sample(args.profile, args.synthetic)
         report["counts"] = dict(creatures=5, spawns=11, items=12, spells=15, quests=1)
-        pack_version = 2
+        pack_version = args.pack_version or 2
+        if pack_version >= 3:
+            raw = bytes(sec["SPWN"])
+            n = struct.unpack_from("<I", raw, 0)[0]
+            records = []
+            for i in range(n):
+                base = 4 + i * 25
+                entry = struct.unpack_from("<I", raw, base)[0]
+                x, y, z, o = struct.unpack_from("<ffff", raw, base + 4)
+                respawn = struct.unpack_from("<I", raw, base + 20)[0]
+                records.append((i + 1, entry, x, y, z, o, respawn))
+            container, index, regions = build_region_pack({}, records, args.map, args.region_tiles,
+                                                           {}, args.compress, report)
+            sec["SPWN"] = container
+            sec["RIDX"] = index
+            report["region_count"] = len(regions)
+            report["region_spawns"] = sum(r["spawns"] for r in regions)
+            report["spawn_bytes"] = len(container)
     else:
         raw_tables = load_sql_tables(args.sql)
         if not raw_tables:
