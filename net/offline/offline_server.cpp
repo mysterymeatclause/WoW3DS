@@ -22,7 +22,9 @@ namespace offline {
 namespace {
 
 enum : uint16_t {
+    SMSG_NEW_WORLD = 0x03E, SMSG_TRANSFER_PENDING = 0x03F,
     SMSG_LOGIN_SETTIMESPEED = 0x042,
+    CMSG_AREATRIGGER = 0x0B4,
     CMSG_NAME_QUERY = 0x050, SMSG_NAME_QUERY_RESPONSE = 0x051,
     CMSG_ITEM_QUERY_SINGLE = 0x056, SMSG_ITEM_QUERY_SINGLE_RESPONSE = 0x058,
     CMSG_GAMEOBJECT_QUERY = 0x05E, SMSG_GAMEOBJECT_QUERY_RESPONSE = 0x05F,
@@ -1180,6 +1182,38 @@ Entity* OfflineSession::npcFor(uint64_t guid) {
     return e;
 }
 
+void OfflineSession::handleAreaTrigger(const Bytes& data, uint32_t nowMs) {
+    if (!data_ || !world_.player()) return;
+    Reader r(data);
+    const uint32_t triggerId = r.u32();
+    if (r.bad) return;
+    const AreaTriggerTeleport* t = data_->teleport(triggerId);
+    if (!t) return;   // a message-only trigger: nothing to transfer
+    if (t->requiredLevel && world_.playerProfile().level < t->requiredLevel) {
+        sendChat(0x0A, 0, "You must be at least level " + std::to_string(t->requiredLevel) + " to enter.");
+        return;
+    }
+    // The client has already validated the trigger volume and sent CMSG_AREATRIGGER. Answer with
+    // the same packet pair a 1.12 server uses: transfer notice, then the destination world.
+    Writer pending;
+    pending.u32(t->targetMap);
+    send(SMSG_TRANSFER_PENDING, pending.b);
+    Writer world;
+    world.u32(t->targetMap);
+    world.f32(t->x); world.f32(t->y); world.f32(t->z); world.f32(t->o);
+    send(SMSG_NEW_WORLD, world.b);
+
+    mapId_ = t->targetMap;
+    save_.player.mapId = mapId_;
+    save_.player.x = t->x; save_.player.y = t->y; save_.player.z = t->z; save_.player.o = t->o;
+    target_ = 0;
+    lootGuid_ = 0;
+    lastMoveSend_ = 0;
+    world_.teleportTo(t->targetMap, t->x, t->y, t->z, t->o, nowMs);
+    sendSelfFields();
+    sendPartyList();
+}
+
 void OfflineSession::sendQuestLog() {
     Entity* p = world_.player();
     if (!p) return;
@@ -2067,6 +2101,9 @@ void OfflineSession::update(uint32_t nowMs) {
             case CMSG_QUESTGIVER_REQUEST_REWARD: case CMSG_QUESTGIVER_CHOOSE_REWARD: case CMSG_QUESTLOG_REMOVE_QUEST:
             case CMSG_LIST_INVENTORY: case CMSG_BUY_ITEM: case CMSG_SELL_ITEM:
                 handleNpc(op, p.second, nowMs);
+                break;
+            case CMSG_AREATRIGGER:
+                handleAreaTrigger(p.second, nowMs);
                 break;
             case CMSG_REPOP_REQUEST: case CMSG_RECLAIM_CORPSE: handleDeath(op, p.second, nowMs); break;
             case CMSG_NAME_QUERY: case CMSG_CREATURE_QUERY: case CMSG_GAMEOBJECT_QUERY:

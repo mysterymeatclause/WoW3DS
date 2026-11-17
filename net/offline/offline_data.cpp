@@ -320,6 +320,32 @@ const ItemTemplate* WorldData::item(uint32_t entry) const {
         if (i.entry == entry) return &i;
     return nullptr;
 }
+bool readTeleports(Bin& b, WorldData& w) {
+    uint32_t n = b.u32();
+    if (b.bad || n > 65536) return false;
+    w.teleports.clear();
+    w.teleports.reserve(n);
+    for (uint32_t i = 0; i < n && !b.bad; ++i) {
+        AreaTriggerTeleport t;
+        t.id = b.u32();
+        t.targetMap = b.u32();
+        t.x = b.f32(); t.y = b.f32(); t.z = b.f32(); t.o = b.f32();
+        t.requiredLevel = b.u16();
+        b.u16();
+        t.requiredItem = b.u32();
+        t.requiredItem2 = b.u32();
+        t.requiredQuestDone = b.u32();
+        w.teleports.push_back(t);
+    }
+    return !b.bad;
+}
+
+const AreaTriggerTeleport* WorldData::teleport(uint32_t triggerId) const {
+    for (const AreaTriggerTeleport& t : teleports)
+        if (t.id == triggerId) return &t;
+    return nullptr;
+}
+
 const SpellDef* WorldData::spell(uint32_t id) const {
     for (const SpellDef& s : spells)
         if (s.id == id) return &s;
@@ -483,6 +509,7 @@ bool parseWorldSection(uint32_t tag, const uint8_t* data, size_t size, WorldData
         case fourcc("QUES"): ok = readQuests(b, out); break;
         case fourcc("BOTS"): ok = readBots(b, out); break;
         case fourcc("HOST"): ok = readHostility(b, out); break;
+        case fourcc("ATRP"): ok = readTeleports(b, out); break;
         default: return true;
     }
     if (!ok || b.bad) {
@@ -500,7 +527,7 @@ bool parseRegionIndex(const uint8_t* data, size_t size, uint32_t spwnSize, World
     const uint32_t regionTiles = b.u32();
     const uint32_t mapId = b.u32();
     const uint32_t count = b.u32();
-    if (b.bad || version != 1 || regionTiles == 0 || regionTiles > 64 || count == 0 || count > 4096) {
+    if (b.bad || (version != 1 && version != 2) || regionTiles == 0 || regionTiles > 64 || count == 0 || count > 4096) {
         err = "bad RIDX header";
         return false;
     }
@@ -511,6 +538,7 @@ bool parseRegionIndex(const uint8_t* data, size_t size, uint32_t spwnSize, World
     for (uint32_t i = 0; i < count; ++i) {
         RegionInfo r;
         r.id = b.u32();
+        r.mapId = (version >= 2) ? b.u32() : mapId;
         r.zoneId = b.u32();
         r.tx0 = b.u16(); r.ty0 = b.u16(); r.tx1 = b.u16(); r.ty1 = b.u16();
         r.minX = b.f32(); r.minY = b.f32(); r.maxX = b.f32(); r.maxY = b.f32();

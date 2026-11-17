@@ -405,7 +405,7 @@ int streamWalk(const WorldData& data, int steps) {
             std::string e;
             data.pack->loadRegion(r.id, e);
             std::vector<Spawn> all;
-            data.pack->collectSpawns(all);
+            data.pack->collectSpawns(data.mapId, all);
             float sx = 0, sy = 0, sz = 0;
             int n = 0;
             for (const Spawn& s : all) {
@@ -414,7 +414,8 @@ int streamWalk(const WorldData& data, int steps) {
                 if (++n >= 32) break;
             }
             if (!n) continue;
-            w.setPosition(*p, sx / n, sy / n, sz / n, 0.0f);
+            if (r.mapId != w.mapId()) w.teleportTo(r.mapId, sx / n, sy / n, sz / n, 0.0f, sim.now);
+            else w.setPosition(*p, sx / n, sy / n, sz / n, 0.0f);
         } else {
             w.setPosition(*p, (r.minX + r.maxX) * 0.5f, (r.minY + r.maxY) * 0.5f, p->z, 0.0f);
         }
@@ -438,9 +439,9 @@ int streamState(const WorldData& data) {
     std::string streamErr;
     if (data.regions.empty()) { std::printf("STREAM STATE: no regions\n"); return 1; }
     data.pack->loadRegion(data.regions.front().id, streamErr);
-    data.pack->collectSpawns(all);
+    data.pack->collectSpawns(data.regions.front().mapId, all);
     if (all.empty()) { std::printf("STREAM STATE: no spawns\n"); return 1; }
-    w.setPosition(*p, all[0].x, all[0].y, all[0].z, 0.0f);
+    w.teleportTo(data.regions.front().mapId, all[0].x, all[0].y, all[0].z, 0.0f, sim.now);
     for (int k = 0; k < 12; ++k) { sim.now += 50; w.step(sim.now); }
 
     Entity* victim = nullptr;
@@ -461,10 +462,10 @@ int streamState(const WorldData& data) {
 
     // Walk to the farthest region and back; the dead/looted state must survive both evictions.
     const RegionInfo& farRegion = data.regions.back();
-    w.setPosition(*p, (farRegion.minX + farRegion.maxX) * 0.5f,
-                  (farRegion.minY + farRegion.maxY) * 0.5f, p->z, 0.0f);
+    w.teleportTo(farRegion.mapId, (farRegion.minX + farRegion.maxX) * 0.5f,
+                 (farRegion.minY + farRegion.maxY) * 0.5f, p->z, 0.0f, sim.now);
     for (int k = 0; k < 24; ++k) { sim.now += 50; w.step(sim.now); }
-    w.setPosition(*p, all[0].x, all[0].y, all[0].z, 0.0f);
+    w.teleportTo(data.regions.front().mapId, all[0].x, all[0].y, all[0].z, 0.0f, sim.now);
     for (int k = 0; k < 24; ++k) { sim.now += 50; w.step(sim.now); }
 
     const bool stateKept = w.streamStats().stateEntries > 0;
@@ -473,6 +474,34 @@ int streamState(const WorldData& data) {
                 w.streamStats().stateEntries, absent ? "yes" : "no", spawnGuid,
                 (stateKept && absent) ? "PASS" : "FAIL");
     return (stateKept && absent) ? 0 : 1;
+}
+
+int streamTeleport(const WorldData& data, uint32_t triggerId) {
+    if (!data.streamed) { std::printf("STREAM TELEPORT: not a v3 pack\n"); return 1; }
+    const AreaTriggerTeleport* t = data.teleport(triggerId);
+    if (!t) {
+        std::printf("STREAM TELEPORT: trigger %u is not in ATRP (%zu entries)\n", triggerId, data.teleports.size());
+        return 1;
+    }
+    Sim sim;
+    if (!sim.begin(data)) return 1;
+    sim.session.setSink(nullptr);
+    World& w = *sim.w;
+    w.playerProfile().level = 60;
+    const uint32_t fromMap = w.mapId();
+    Writer wtr;
+    wtr.u32(triggerId);
+    sim.session.onClientPacket(0x0B4, wtr.b, sim.now);   // CMSG_AREATRIGGER
+    sim.session.update(sim.now);
+    for (int k = 0; k < 20; ++k) { sim.now += 50; sim.session.update(sim.now); }
+    Entity* p = w.player();
+    const bool mapOk = w.mapId() == t->targetMap && sim.session.mapId() == t->targetMap;
+    const bool posOk = p && std::fabs(p->x - t->x) < 1.0f && std::fabs(p->y - t->y) < 1.0f;
+    const uint32_t active = w.streamStats().activeCreatures;
+    std::printf("STREAM TELEPORT: teleports=%zu targetMap=%u trigger %u map %u -> %u, pos %.1f %.1f %.1f, active=%u -> %s\n",
+                data.teleports.size(), t->targetMap, triggerId, fromMap, w.mapId(), t->x, t->y, t->z, active,
+                (mapOk && posOk) ? "PASS" : "FAIL");
+    return (mapOk && posOk) ? 0 : 1;
 }
 
 }  // namespace
@@ -504,6 +533,8 @@ int main(int argc, char** argv) {
         return streamWalk(data, steps);
     }
     if (!std::strcmp(mode, "--stream-state")) return streamState(data);
+    if (!std::strcmp(mode, "--stream-teleport") && argc >= 3)
+        return streamTeleport(data, (uint32_t)std::atoi(argv[2]));
     if (!std::strcmp(mode, "--fight")) return runFight(data);
     if (!std::strcmp(mode, "--bench")) {
         const char* model = argc >= 3 ? argv[2] : nullptr;

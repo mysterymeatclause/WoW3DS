@@ -54,10 +54,10 @@ public:
     ~WorldPack();
     bool open(const char* path, WorldData& out, std::string& err);
     bool loadRegion(uint32_t id, std::string& err);
-    bool ensureAround(float x, float y, int radiusRegions, std::string& err);
-    void collectSpawns(std::vector<Spawn>& out) const;
-    const RegionInfo* regionForPoint(float x, float y) const;
-    const RegionInfo* regionAt(int rx, int ry) const;
+    bool ensureAround(uint32_t mapId, float x, float y, int radiusRegions, std::string& err);
+    void collectSpawns(uint32_t mapId, std::vector<Spawn>& out) const;
+    const RegionInfo* regionForPoint(uint32_t mapId, float x, float y) const;
+    const RegionInfo* regionAt(uint32_t mapId, int rx, int ry) const;
     void evictFar(float x, float y, float maxDistance);
     const Stats& stats() const { return stats_; }
     size_t residentBytes() const;
@@ -66,6 +66,7 @@ public:
 private:
     struct Cached {
         uint32_t id = 0;
+        uint32_t mapId = 0;
         uint32_t lastUse = 0;
         std::vector<Spawn> spawns;
         bool used = false;
@@ -73,7 +74,7 @@ private:
     static constexpr int kMaxRegions = 16;
     bool readRegionBlock(const RegionInfo& region, std::vector<Spawn>& out, std::string& err);
     int findCached(uint32_t id) const;
-    int pickEviction(uint32_t keepCenterX, uint32_t keepCenterY, int radius) const;
+    int pickEviction(uint32_t keepMap, uint32_t keepCenterX, uint32_t keepCenterY, int radius) const;
     void refreshResidentStats();
 
     FILE* file_ = nullptr;

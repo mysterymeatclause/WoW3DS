@@ -117,7 +117,8 @@ bool WorldPack::open(const char* path, WorldData& out, std::string& err) {
         stats_.globalBytes += body.size();
         if (s.tag == fourcc("CREA") || s.tag == fourcc("ITEM") || s.tag == fourcc("LOOT") ||
             s.tag == fourcc("SPEL") || s.tag == fourcc("QUES") || s.tag == fourcc("META") ||
-            s.tag == fourcc("INFO") || s.tag == fourcc("BOTS") || s.tag == fourcc("HOST")) {
+            s.tag == fourcc("INFO") || s.tag == fourcc("BOTS") || s.tag == fourcc("HOST") ||
+            s.tag == fourcc("ATRP")) {
             if (!parseWorldSection(s.tag, body.data(), body.size(), out, err)) return false;
         }
     }
@@ -140,18 +141,18 @@ bool WorldPack::open(const char* path, WorldData& out, std::string& err) {
     return true;
 }
 
-const RegionInfo* WorldPack::regionAt(int rx, int ry) const {
+const RegionInfo* WorldPack::regionAt(uint32_t mapId, int rx, int ry) const {
     if (rx < 0 || ry < 0 || rx > 255 || ry > 255) return nullptr;
-    const uint32_t id = (uint32_t)(rx * 256 + ry);
+    const uint32_t id = mapId * 65536u + (uint32_t)(rx * 256 + ry);
     for (const RegionInfo& r : regions_)
         if (r.id == id) return &r;
     return nullptr;
 }
 
-const RegionInfo* WorldPack::regionForPoint(float x, float y) const {
+const RegionInfo* WorldPack::regionForPoint(uint32_t mapId, float x, float y) const {
     const int tx = std::max(0, std::min(63, (int)std::floor(32.0f - y / 533.3333f)));
     const int ty = std::max(0, std::min(63, (int)std::floor(32.0f - x / 533.3333f)));
-    return regionAt(tx / (int)regionTiles_, ty / (int)regionTiles_);
+    return regionAt(mapId, tx / (int)regionTiles_, ty / (int)regionTiles_);
 }
 
 int WorldPack::findCached(uint32_t id) const {
@@ -160,15 +161,15 @@ int WorldPack::findCached(uint32_t id) const {
     return -1;
 }
 
-int WorldPack::pickEviction(uint32_t keepCenterX, uint32_t keepCenterY, int radius) const {
+int WorldPack::pickEviction(uint32_t keepMap, uint32_t keepCenterX, uint32_t keepCenterY, int radius) const {
     int best = -1;
     uint32_t oldest = std::numeric_limits<uint32_t>::max();
     for (int i = 0; i < kMaxRegions; ++i) {
         if (!cache_[i].used) continue;
         const RegionInfo* r = nullptr;
         for (const RegionInfo& ri : regions_) if (ri.id == cache_[i].id) { r = &ri; break; }
-        if (r) {
-            const uint32_t rx = r->id / 256, ry = r->id % 256;
+        if (r && r->mapId == keepMap) {
+            const uint32_t rx = r->id % 65536u / 256, ry = r->id % 256;
             const int cx = (int)(keepCenterX / regionTiles_), cy = (int)(keepCenterY / regionTiles_);
             const int dx = (int)rx - cx, dy = (int)ry - cy;
             if (dx >= -radius && dx <= radius && dy >= -radius && dy <= radius) continue;  // keep the wanted ring
@@ -236,13 +237,14 @@ bool WorldPack::loadRegion(uint32_t id, std::string& err) {
     int slot = -1;
     for (int i = 0; i < kMaxRegions; ++i) if (!cache_[i].used) { slot = i; break; }
     if (slot < 0) {
-        slot = pickEviction(region->id / 256, region->id % 256, 0);
+        slot = pickEviction(region->mapId, 0, 0, -1);
         if (slot < 0) slot = 0;
         stats_.evictions += cache_[slot].used ? 1 : 0;
         cache_[slot] = Cached();
     }
     cache_[slot].used = true;
     cache_[slot].id = id;
+    cache_[slot].mapId = region->mapId;
     cache_[slot].lastUse = ++clock_;
     if (!readRegionBlock(*region, cache_[slot].spawns, err)) {
         cache_[slot] = Cached();
@@ -252,26 +254,27 @@ bool WorldPack::loadRegion(uint32_t id, std::string& err) {
     return true;
 }
 
-bool WorldPack::ensureAround(float x, float y, int radiusRegions, std::string& err) {
+bool WorldPack::ensureAround(uint32_t mapId, float x, float y, int radiusRegions, std::string& err) {
     if (radiusRegions < 0) radiusRegions = 0;
     const int tx = std::max(0, std::min(63, (int)std::floor(32.0f - y / 533.3333f)));
     const int ty = std::max(0, std::min(63, (int)std::floor(32.0f - x / 533.3333f)));
     const int cx = tx / (int)regionTiles_, cy = ty / (int)regionTiles_;
     for (int dy = -radiusRegions; dy <= radiusRegions; ++dy) {
         for (int dx = -radiusRegions; dx <= radiusRegions; ++dx) {
-            const RegionInfo* r = regionAt(cx + dx, cy + dy);
+            const RegionInfo* r = regionAt(mapId, cx + dx, cy + dy);
             if (!r) continue;
             if (findCached(r->id) >= 0) { cache_[findCached(r->id)].lastUse = ++clock_; continue; }
             int slot = -1;
             for (int i = 0; i < kMaxRegions; ++i) if (!cache_[i].used) { slot = i; break; }
             if (slot < 0) {
-                slot = pickEviction((uint32_t)cx, (uint32_t)cy, radiusRegions);
+                slot = pickEviction(mapId, (uint32_t)cx, (uint32_t)cy, radiusRegions);
                 if (slot < 0) slot = 0;
                 stats_.evictions += cache_[slot].used ? 1 : 0;
                 cache_[slot] = Cached();
             }
             cache_[slot].used = true;
             cache_[slot].id = r->id;
+            cache_[slot].mapId = mapId;
             cache_[slot].lastUse = ++clock_;
             if (!readRegionBlock(*r, cache_[slot].spawns, err)) {
                 cache_[slot] = Cached();
@@ -283,10 +286,10 @@ bool WorldPack::ensureAround(float x, float y, int radiusRegions, std::string& e
     return true;
 }
 
-void WorldPack::collectSpawns(std::vector<Spawn>& out) const {
+void WorldPack::collectSpawns(uint32_t mapId, std::vector<Spawn>& out) const {
     out.clear();
     for (const Cached& c : cache_)
-        if (c.used) out.insert(out.end(), c.spawns.begin(), c.spawns.end());
+        if (c.used && c.mapId == mapId) out.insert(out.end(), c.spawns.begin(), c.spawns.end());
 }
 
 void WorldPack::evictFar(float x, float y, float maxDistance) {

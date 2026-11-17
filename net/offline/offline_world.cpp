@@ -91,6 +91,7 @@ void World::reset(uint32_t nowMs, uint32_t seed, const CharacterProfile& player,
     spawnStateClock_ = 0;
     streamStats_ = StreamStats();
     zoneId_ = data_ ? data_->zoneId : 0;
+    mapId_ = player.mapId ? player.mapId : (data_ ? data_->mapId : 0);
     lastStreamMs_ = 0;
     lastStreamX_ = lastStreamY_ = 0;
 
@@ -322,9 +323,9 @@ void World::updateStreaming(uint32_t nowMs) {
     ++streamStats_.updates;
 
     std::string err;
-    if (!data_->pack->ensureAround(p.x, p.y, 1, err)) return;
+    if (!data_->pack->ensureAround(mapId_, p.x, p.y, 1, err)) return;
     data_->pack->evictFar(p.x, p.y, 3000.0f);
-    data_->pack->collectSpawns(streamCandidates_);
+    data_->pack->collectSpawns(mapId_, streamCandidates_);
     streamStats_.peakResidentSpawns = std::max<uint32_t>(streamStats_.peakResidentSpawns,
                                                          (uint32_t)streamCandidates_.size());
     std::sort(streamCandidates_.begin(), streamCandidates_.end(), [&](const Spawn& a, const Spawn& b) {
@@ -389,7 +390,7 @@ void World::updateStreaming(uint32_t nowMs) {
         }
     }
 
-    if (const RegionInfo* region = data_->pack->regionForPoint(p.x, p.y)) {
+    if (const RegionInfo* region = data_->pack->regionForPoint(mapId_, p.x, p.y)) {
         if (region->zoneId && region->zoneId != zoneId_) {
             zoneId_ = region->zoneId;
             emit(SimEvent::ZoneChanged, p.guid, 0, 0, (int32_t)zoneId_);
@@ -591,6 +592,37 @@ void World::applyGround(Entity& e) {
 void World::setPosition(Entity& e, float x, float y, float z, float o) {
     e.x = x; e.y = y; e.z = z; e.o = o;
     if (!e.self && !e.bot) { e.homeX = x; e.homeY = y; e.homeZ = z; e.homeO = o; }
+}
+
+void World::teleportTo(uint32_t mapId, float x, float y, float z, float o, uint32_t nowMs) {
+    if (!player_) return;
+    // Preserve killed/looted state for every old-map creature before dropping the pool.
+    for (Entity& e : pool_) {
+        if (e.used && e.objType == 3) {
+            saveEntityState(e);
+            e = Entity();
+        }
+    }
+    mapId_ = mapId;
+    zoneId_ = 0;
+    lastStreamMs_ = 0;
+    lastStreamX_ = lastStreamY_ = 0;
+    streamCandidates_.clear();
+    setPosition(*player_, x, y, z, o);
+    player_->homeX = x; player_->homeY = y; player_->homeZ = z; player_->homeO = o;
+    player_->victim = player_->target = 0;
+    player_->castSpell = 0;
+    for (int i = 0; i < kMaxParty; ++i) {
+        Entity* b = bots_[(size_t)i];
+        if (!b) continue;
+        const float a = (float)i * 1.5708f + 1.2f;
+        setPosition(*b, x + std::cos(a) * 3.5f, y + std::sin(a) * 3.5f, z, o);
+        b->homeX = b->x; b->homeY = b->y; b->homeZ = b->z;
+        b->victim = b->target = 0;
+        b->castSpell = 0;
+    }
+    streamStats_.activeCreatures = 0;
+    updateStreaming(nowMs);
 }
 
 void World::moveEntity(Entity& e, float tx, float ty, uint32_t nowMs, float stopAt) {
@@ -1400,6 +1432,7 @@ void World::syncProfileFromEntity(int index) {
     p.x = e->x; p.y = e->y; p.z = e->z; p.o = e->o;
     p.money = e->money;
     if (index == 0 && zoneId_) p.zoneId = zoneId_;
+    if (index == 0) p.mapId = mapId_;
     p.used = true;
 }
 

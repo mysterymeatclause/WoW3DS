@@ -195,12 +195,21 @@ struct Spawn {
 
 struct RegionInfo {
     uint32_t id = 0;
+    uint32_t mapId = 0;
     uint32_t zoneId = 0;
     uint16_t tx0 = 0, ty0 = 0, tx1 = 0, ty1 = 0;
     float minX = 0, minY = 0, maxX = 0, maxY = 0;
     uint32_t spawnCount = 0;
     uint32_t bodyOffset = 0, bodySize = 0;
     uint8_t codec = 0;
+};
+
+struct AreaTriggerTeleport {
+    uint32_t id = 0;
+    uint32_t targetMap = 0;
+    float x = 0, y = 0, z = 0, o = 0;
+    uint16_t requiredLevel = 0;
+    uint32_t requiredItem = 0, requiredItem2 = 0, requiredQuestDone = 0;
 };
 
 class WorldPack;
@@ -225,6 +234,7 @@ struct WorldData {
     std::vector<QuestDef> quests;
     std::vector<HostilePair> hostility;
     std::array<BotTemplate, kMaxParty> bots{};
+    std::vector<AreaTriggerTeleport> teleports;
     // W3DO v3: spawns live in indexed region blocks on the SD card.
     bool streamed = false;
     uint32_t regionTiles = 0;
@@ -235,6 +245,7 @@ struct WorldData {
     const LootTable* lootTable(uint32_t id) const;
     const ItemTemplate* item(uint32_t entry) const;
     const SpellDef* spell(uint32_t id) const;
+    const AreaTriggerTeleport* teleport(uint32_t triggerId) const;
     bool hostile(uint32_t a, uint32_t b) const;
     // Approximate resident bytes of the parsed catalogs and the region index.
     size_t memoryBytes() const;
@@ -544,6 +555,10 @@ public:
     void setLootSettings(const LootSettings& s) { loot_ = s; }
     const LootSettings& lootSettings() const { return loot_; }
     uint32_t zoneId() const { return zoneId_; }
+    uint32_t mapId() const { return mapId_; }
+    // Cross-map transfer: keeps catalogs, saves old-map creature state, moves the party and clears
+    // the active pool. The next streaming update activates the destination map's regions.
+    void teleportTo(uint32_t mapId, float x, float y, float z, float o, uint32_t nowMs);
     struct StreamStats {
         uint32_t activeCreatures = 0, activations = 0, deactivations = 0, stateEntries = 0;
         uint32_t updates = 0, peakResidentSpawns = 0;
@@ -665,6 +680,7 @@ private:
     std::unique_ptr<SpawnStateSlot[]> spawnStates_;
     uint32_t spawnStateClock_ = 0;
     uint32_t zoneId_ = 0;
+    uint32_t mapId_ = 0;
     uint32_t lastStreamMs_ = 0;
     float lastStreamX_ = 0, lastStreamY_ = 0;
     std::vector<Spawn> streamCandidates_;
