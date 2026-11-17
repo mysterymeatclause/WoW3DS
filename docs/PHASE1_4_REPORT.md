@@ -94,13 +94,29 @@ OFFLINE TESTS PASSED
 ```
 
 `proto3ds` `make -j8`: **exit 0** (New 3DS build, including the login/profile UI changes).
+`w3dproto.3dsx` 10,215,892 bytes; `w3dproto.cia` 9,171,904 bytes.
+
+## Deployment (Vanilla profile, SD and Azahar)
+
+```
+H:/3ds/w3dproto/profiles/vanilla/world_sample.w3do   4,651 B (META vanilla)
+H:/3ds/w3dproto/profiles/vanilla/party.w3nn             628 B
+H:/3ds/w3dproto/profiles/vanilla/party_en.w3lang    432,972 B
+H:/3ds/w3dproto/profiles/vanilla/saves/               (created; legacy save migrates here)
+H:/3ds/w3dproto/profiles/vanilla/assets/              (created)
+H:/3ds/w3dproto/profiles/turtle/saves|assets/         (created; no pack installed)
+H:/cias/w3dproto-offline-2026-11-17.cia
+```
+
+The same layout was copied to the Azahar virtual SD. The synthetic Turtle sample is **not**
+deployed to the console: it exists only in `build/offline` for tests.
 
 ## Commits
 
 - baseline: `5e2390c` (P6/P7.2 tree)
 - Phase 1–2: `84122c2` — independent profiles/paths and save identity
 - Phase 3: `b71ec69` — W3DO v2 META and v1 compatibility
-- Phase 4: the commit containing adapters, tests and this report
+- Phase 4: `8b50525` — SQL adapters, acceptance tests and documentation
 
 ## Still requires verification / follow-up
 
