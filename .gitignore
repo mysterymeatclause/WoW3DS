@@ -15,3 +15,4 @@ proto3ds/extern/OpenDSP/
 /build/
 # P7.2 sidecar memory created next to test saves
 /*.w3d.mem
+README.md

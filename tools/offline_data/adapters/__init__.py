@@ -3,12 +3,14 @@
 The adapters normalize table names only. Column interpretation and W3DO serialization stay
 in export_offline_data.py until a real Turtle dump is available and its schema can be verified.
 """
-from .mangos import MangosAdapter
-from .turtle import TurtleAdapter
 
 
 class AdapterError(ValueError):
     pass
+
+
+from .mangos import MangosAdapter
+from .turtle import TurtleAdapter
 
 
 def get_adapter(profile: str):

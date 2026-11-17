@@ -27,13 +27,35 @@ offset  size  field
 ...           ...   section bodies, in any order
 ```
 
-* Sections may appear in any order; unknown tags are skipped (forward compatibility).
-* A pack must contain `INFO`, `CREA`, `SPWN` and `BOTS`; `LOOT`, `ITEM`, `SPEL`, `QUES`, `HOST`
-  are optional.
+* Sections may appear in any order; unknown tags are skipped (forward compatibility). Duplicate
+  section tags are rejected.
+* A pack must contain `INFO`, `CREA`, `SPWN` and `BOTS`; `META`, `LOOT`, `ITEM`, `SPEL`, `QUES`,
+  `HOST` are optional for legacy data. A v2 pack produced by the current exporter always contains
+  `META`.
 * `codec = 1` is a normal zlib stream (2-byte header, deflate data, Adler-32), decoded with the
   client's existing `zlibInflate`. Uncompressed size is capped at 64 MiB.
 * Strings are `u16 length` + that many UTF-8 bytes, no NUL terminator. Maximum 500 bytes.
 * A missing optional section means "none of these objects", not an error.
+* W3DO v1 is unlabelled Vanilla. A v2 pack without `META` is treated as legacy P6 data and is also
+  accepted only as Vanilla; Turtle requires a `META.profileId = "turtle"` pack.
+
+### `META` - profile and source identity (v2)
+
+```
+u16 metadataVersion = 1
+str profileId          "vanilla" or "turtle"
+str sourceCore         e.g. "vMaNGOS", "CMaNGOS", "Turtle", "built-in-sample", "synthetic-turtle"
+str sourceRevision     optional database/core revision
+u32 sourceFingerprint  FNV-1a over profile|sourceCore|sourceRevision
+u32 featureFlags       0 for this release
+```
+
+The selected offline profile must match `profileId`. A Turtle launch with a missing or unlabelled
+pack fails before character selection and never falls back to the Vanilla sample. The exporter adds
+`META` for both `--profile vanilla` and `--profile turtle`; a Turtle `--sample` is allowed only with
+`--synthetic` and is explicitly labelled as synthetic.
+
+### `INFO` - where the test area starts
 
 ### Safety limits enforced by the loader
 

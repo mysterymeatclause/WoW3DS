@@ -50,6 +50,9 @@ echo "== exporting the sample world pack"
 "$PY" "$ROOT/tools/offline_data/export_offline_data.py" --verify "$OUT/offline_sample.w3do"
 "$PY" "$ROOT/tools/offline_data/export_offline_data.py" --sample "$OUT/offline_sample_c.w3do" --compress
 "$PY" "$ROOT/tools/offline_data/export_offline_data.py" --verify "$OUT/offline_sample_c.w3do"
+# Profile test data: a Turtle-labelled pack is explicitly synthetic, never a real Turtle DB export.
+"$PY" "$ROOT/tools/offline_data/export_offline_data.py" --sample "$OUT/offline_sample_turtle.w3do" --profile turtle --synthetic
+"$PY" "$ROOT/tools/offline_data/export_offline_data.py" --verify "$OUT/offline_sample_turtle.w3do"
 
 echo "== P7.2 language package"
 if [ -f "$ROOT/tools/party_lang/party_en.w3lang" ]; then
@@ -58,6 +61,9 @@ else
     echo "missing tools/party_lang/party_en.w3lang (train + export first)" >&2
     exit 1
 fi
+
+echo "== Phase 4 SQL adapter boundary"
+"$PY" "$ROOT/tools/offline_data/test_adapters.py"
 
 echo "== data check and M3 fight"
 "$OUT/w3doffline$EXE" --check "$OUT/offline_sample.w3do"
@@ -83,7 +89,7 @@ sys.exit(1 if bad else 0)
 PY
 
 echo "== end-to-end offline session with the trained model"
-"$OUT/offline_test$EXE" "$OUT/party.w3nn" "$OUT/offline_sample.w3do" "$OUT/party_en.w3lang"
+"$OUT/offline_test$EXE" "$OUT/party.w3nn" "$OUT/offline_sample.w3do" "$OUT/party_en.w3lang" "$OUT/offline_sample_turtle.w3do"
 
 echo "== benchmark (held-out encounters)"
 "$OUT/w3doffline$EXE" --bench "$OUT/party.w3nn" 20 "$OUT/offline_sample.w3do"

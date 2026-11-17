@@ -56,8 +56,13 @@ The main menu's **Offline** button starts a fully local session: no Wi-Fi, no ac
 PC. It reuses the existing client, packets, world streaming, UI, character data and party interface,
 and adds an authoritative local world core:
 
-- **Login:** the original character screens list a local roster (up to four characters) stored in
-  `offline/profile.w3d`; creation and deletion work offline.
+- **Login:** the original character screens list a local roster (up to four characters) stored in the
+  selected profile's `saves/profile.w3d`; creation and deletion work offline.
+- **Profiles:** two independent offline worlds, **Vanilla 1.12.1** and **Turtle WoW 1.18.1**. The
+  bottom-left button on the touch login screen toggles `World: Vanilla` / `World: Turtle`; the
+  top-screen **Offline** button launches the selected profile. Each profile has its own world pack,
+  saves, neural policy, language package and `assets/` directory. Turtle never falls back to the
+  Vanilla sample: it requires a Turtle-labelled W3DO v2 pack.
 - **World:** Northshire from the normal map packs, populated by a compact exported `.w3do` pack
   (creature templates, spawns, loot, items, a small spell subset, a quest, faction hostility and four
   companion templates). Without an exported pack the build uses a compiled-in sample.
@@ -87,9 +92,9 @@ and adds an authoritative local world core:
   tactical category. The legal-action mask, emergency rules and the deterministic fallback always run;
   a missing or corrupt model cannot hurt the game. On the sample benchmark it only imitates the
   teacher, so the deterministic AI stays the default.
-- **Persistence:** journaled, checksummed, versioned save (v2) with a `.bak` fallback; autosave every
-  60 s. Version-1 saves are migrated in place: old equipped/bag entries become item instances and
-  characters keep their gear.
+- **Persistence:** journaled, checksummed, versioned save (v3) with profile identity and a `.bak`
+  fallback; autosave every 60 s. Version-1/2 saves are migrated to v3 for Vanilla only; a save from
+  one profile is rejected by the other before character selection.
 
 Files and the data exporter/trainer are described in
 [`docs/OFFLINE_ARCHITECTURE.md`](docs/OFFLINE_ARCHITECTURE.md),
@@ -101,12 +106,21 @@ Files and the data exporter/trainer are described in
 [`docs/OFFLINE_DATA_FORMAT.md`](docs/OFFLINE_DATA_FORMAT.md). Short version:
 
 ```
-sdmc:/3ds/w3dproto/offline.w3do         exported world pack (optional)
-sdmc:/3ds/w3dproto/offline_sample.w3do  sample pack (optional)
-sdmc:/3ds/w3dproto/offline/profile.w3d  local save (automatic)
-sdmc:/3ds/w3dproto/offline/party.w3nn   optional trained policy
-sdmc:/3ds/w3dproto/party_en.w3lang      English conversational package (optional; templates without it)
+sdmc:/3ds/w3dproto/profiles/vanilla/world.w3do        Vanilla world pack (optional; sample fallback)
+sdmc:/3ds/w3dproto/profiles/vanilla/saves/profile.w3d Vanilla save (automatic)
+sdmc:/3ds/w3dproto/profiles/vanilla/party.w3nn        Vanilla neural policy (optional)
+sdmc:/3ds/w3dproto/profiles/vanilla/party_en.w3lang   Vanilla language package (optional)
+sdmc:/3ds/w3dproto/profiles/vanilla/assets/           Vanilla profile assets
+sdmc:/3ds/w3dproto/profiles/turtle/world.w3do         Turtle world pack (required for Turtle)
+sdmc:/3ds/w3dproto/profiles/turtle/saves/profile.w3d  Turtle save (automatic)
+sdmc:/3ds/w3dproto/profiles/turtle/party.w3nn         Turtle neural policy (optional)
+sdmc:/3ds/w3dproto/profiles/turtle/party_en.w3lang    Turtle language package (optional)
+sdmc:/3ds/w3dproto/profiles/turtle/assets/            Turtle profile assets
 ```
+
+The first Vanilla launch migrates the old global `offline/profile.w3d` and `offline.w3do` into the
+Vanilla profile (a `.legacy.bak` copy is kept). Profile paths, identity rules and the W3DO `META`
+contract are documented in [`docs/PHASE1_4_IMPLEMENTATION.md`](docs/PHASE1_4_IMPLEMENTATION.md).
 
 This is no longer only the first milestone: P6 adds persistent companion progression, real item
 instances and equipment, the configurable loot economy, group commands/TinyChat, and one complete

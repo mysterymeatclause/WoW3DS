@@ -21,6 +21,7 @@
 #include "../game.hpp"
 #include "../offline/offline_data.hpp"
 #include "../offline/offline_nn.hpp"
+#include "../offline/offline_profile.hpp"
 #include "../offline/offline_server.hpp"
 #include "../offline/party_lang.hpp"
 
@@ -30,10 +31,8 @@ using namespace w3n::offline;
 static int g_ok = 0, g_fail = 0;
 static bool g_verbose = false;
 static std::string g_langPath = "build/offline/party_en.w3lang";
-#define CHECK(c, ...) do { \
-    if (c) { ++g_ok; if (g_verbose) { std::printf("ok %d\n", __LINE__); std::fflush(stdout); } } \
-    else { ++g_fail; std::printf("FAIL line %d: ", __LINE__); std::printf(__VA_ARGS__); std::printf("\n"); std::fflush(stdout); } \
-} while (0)
+static std::string g_turtlePack = "build/offline/offline_sample_turtle.w3do";
+#define CHECK(c, ...) do { if (c) { ++g_ok; if (g_verbose) { std::printf("ok %d\n", __LINE__); std::fflush(stdout); } } else { ++g_fail; std::printf("FAIL line %d: ", __LINE__); std::printf(__VA_ARGS__); std::printf("\n"); std::fflush(stdout); } } while (0)
 
 namespace {
 
@@ -181,6 +180,7 @@ int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const char* golden = argc > 1 ? argv[1] : nullptr;
     g_langPath = argc > 3 ? argv[3] : "build/offline/party_en.w3lang";
+    g_turtlePack = argc > 4 ? argv[4] : "build/offline/offline_sample_turtle.w3do";
     const char* savePath = "offline_test_save.w3d";
     remove(savePath);
     remove("offline_test_save.w3d.bak");
@@ -239,7 +239,86 @@ int main(int argc, char** argv) {
         }
     }
 
-    // ---------------------------------------------------------------- 1c. P7.2 intent accuracy
+    // ---------------------------------------------------------------- 1c. Offline profile identity
+    {
+        const w3n::offline::ProfilePaths& vp = w3n::offline::profilePaths(w3n::offline::ProfileId::Vanilla);
+        const w3n::offline::ProfilePaths& tp = w3n::offline::profilePaths(w3n::offline::ProfileId::Turtle);
+        CHECK(std::strcmp(vp.root, tp.root) != 0 && std::strcmp(vp.savePath, tp.savePath) != 0 &&
+              std::strcmp(vp.worldPack, tp.worldPack) != 0 && std::strcmp(vp.aiModel, tp.aiModel) != 0 &&
+              std::strcmp(vp.languageModel, tp.languageModel) != 0, "profiles use different roots/packs/saves/AI");
+        CHECK(w3n::offline::offlineProfileAcceptsPack(w3n::offline::ProfileId::Vanilla, "", false),
+              "Vanilla accepts unlabelled legacy data");
+        CHECK(!w3n::offline::offlineProfileAcceptsPack(w3n::offline::ProfileId::Turtle, "", false),
+              "Turtle rejects unlabelled legacy data");
+        CHECK(w3n::offline::offlineProfileAcceptsPack(w3n::offline::ProfileId::Turtle, "turtle", true),
+              "Turtle accepts a Turtle META pack");
+        CHECK(!w3n::offline::offlineProfileAcceptsPack(w3n::offline::ProfileId::Vanilla, "turtle", true),
+              "Vanilla rejects a Turtle META pack");
+
+        WorldData vpack, tpack;
+        std::string perr;
+        CHECK(loadWorldData("build/offline/offline_sample.w3do", vpack, perr) && vpack.metaPresent &&
+              vpack.profileId == "vanilla", "Vanilla pack META: %s", perr.c_str());
+        CHECK(loadWorldData(g_turtlePack.c_str(), tpack, perr) && tpack.metaPresent &&
+              tpack.profileId == "turtle", "Turtle pack META: %s", perr.c_str());
+        WorldData legacyPack;
+        CHECK(loadWorldData("tools/offline_data/sample/northshire_v1.w3do", legacyPack, perr) &&
+              legacyPack.formatVersion == 1 && !legacyPack.metaPresent && legacyPack.profileId.empty(),
+              "W3DO v1 remains readable as unlabelled Vanilla: %s", perr.c_str());
+
+        remove("offline_profile_vanilla.w3d");
+        remove("offline_profile_vanilla.w3d.bak");
+        OfflineSession sv;
+        std::string serr;
+        sv.setup(&data, "offline_profile_vanilla.w3d", "vanilla");
+        CHECK(sv.open(serr) && sv.save(&serr), "Vanilla v3 save: %s", serr.c_str());
+        CHECK(sv.saveData().version == 3 && sv.saveData().profileId == "vanilla",
+              "Vanilla save identity %s v%u", sv.saveData().profileId.c_str(), sv.saveData().version);
+        OfflineSession st;
+        st.setup(&data, "offline_profile_vanilla.w3d", "turtle");
+        CHECK(!st.open(serr) && serr.find("belongs") != std::string::npos,
+              "Turtle rejects a Vanilla save: %s", serr.c_str());
+
+        writeV1Save("offline_profile_legacy.w3d", data);
+        OfflineSession lt;
+        lt.setup(&data, "offline_profile_legacy.w3d", "turtle");
+        CHECK(!lt.open(serr) && serr.find("legacy") != std::string::npos,
+              "Turtle rejects a legacy save: %s", serr.c_str());
+        OfflineSession lv;
+        lv.setup(&data, "offline_profile_legacy.w3d", "vanilla");
+        CHECK(lv.open(serr) && lv.save(&serr) && lv.saveData().version == 3 &&
+              lv.saveData().profileId == "vanilla", "legacy Vanilla save migrates to v3: %s", serr.c_str());
+
+        remove("offline_profile_turtle.w3d");
+        remove("offline_profile_turtle.w3d.bak");
+        OfflineSession tt;
+        tt.setup(&data, "offline_profile_turtle.w3d", "turtle");
+        CHECK(tt.open(serr) && tt.save(&serr) && tt.saveData().profileId == "turtle",
+              "Turtle v3 save: %s", serr.c_str());
+        OfflineSession tv;
+        tv.setup(&data, "offline_profile_turtle.w3d", "vanilla");
+        CHECK(!tv.open(serr) && serr.find("belongs") != std::string::npos,
+              "Vanilla rejects a Turtle save: %s", serr.c_str());
+
+        // Duplicate section tags are rejected before any payload is interpreted.
+        Writer dup;
+        const uint32_t tagInfo = (uint32_t)'I' | ((uint32_t)'N' << 8) | ((uint32_t)'F' << 16) | ((uint32_t)'O' << 24);
+        dup.u32(0x4F443357u);   // "W3DO" little-endian
+        dup.u16(1); dup.u16(0); dup.u32(2);
+        for (int i = 0; i < 2; ++i) { dup.u32(tagInfo); dup.u32(44); dup.u32(0); dup.u32(0); }
+        WorldData dupData;
+        CHECK(!loadWorldDataBuffer(dup.b.data(), dup.b.size(), dupData, perr) &&
+              perr.find("duplicate") != std::string::npos, "duplicate section rejected: %s", perr.c_str());
+
+        remove("offline_profile_vanilla.w3d");
+        remove("offline_profile_vanilla.w3d.bak");
+        remove("offline_profile_legacy.w3d");
+        remove("offline_profile_legacy.w3d.bak");
+        remove("offline_profile_turtle.w3d");
+        remove("offline_profile_turtle.w3d.bak");
+    }
+
+    // ---------------------------------------------------------------- 1d. P7.2 intent accuracy
     {
         struct Named { const char* name; PartyIntent intent; };
         static const Named kNames[] = {
@@ -1024,7 +1103,8 @@ int main(int argc, char** argv) {
         OfflineSession m2;
         m2.setup(&data, "offline_v1.w3d");
         CHECK(m2.open(merr), "migrated v2 save loads: %s", merr.c_str());
-        CHECK(m2.saveData().version == 2 && m2.saveData().items.size() >= 3, "v2 payload with items");
+        CHECK(m2.saveData().version == 3 && m2.saveData().profileId == "vanilla" && m2.saveData().items.size() >= 3,
+              "v3 payload with items and profile identity");
         if (!std::getenv("W3N_KEEP_V1")) {
             remove("offline_v1.w3d");
             remove("offline_v1.w3d.bak");

@@ -1,5 +1,12 @@
 # WoW3DS offline profiles — implementation slice for phases 1–4
 
+> **Adaptation note for this tree (post-P6/P7.2):** P6 already uses save version 2 for item
+> instances and W3DO version 2 for item/loot metadata. Profile identity therefore advances the
+> save to **version 3** (v1/v2 remain readable and migrate only into Vanilla), and `META` is added
+> to **W3DO v2** (legacy v2/v1 packs without `META` are unlabelled Vanilla). The acceptance
+> criteria below are implemented with those numbers; see `docs/PHASE1_4_REPORT.md` for the
+> changes and test results.
+
 ## Repository audit
 
 The current offline path is hard-coded in `proto3ds/source/login.cpp`:
