@@ -170,7 +170,7 @@ int WorldPack::pickEviction(uint32_t keepMap, uint32_t keepCenterX, uint32_t kee
         for (const RegionInfo& ri : regions_) if (ri.id == cache_[i].id) { r = &ri; break; }
         if (r && r->mapId == keepMap) {
             const uint32_t rx = r->id % 65536u / 256, ry = r->id % 256;
-            const int cx = (int)(keepCenterX / regionTiles_), cy = (int)(keepCenterY / regionTiles_);
+            const int cx = (int)keepCenterX, cy = (int)keepCenterY;
             const int dx = (int)rx - cx, dy = (int)ry - cy;
             if (dx >= -radius && dx <= radius && dy >= -radius && dy <= radius) continue;  // keep the wanted ring
         }
