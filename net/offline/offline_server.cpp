@@ -313,7 +313,7 @@ bool OfflineSession::open(std::string& err) {
         b.spellCount = t.spellCount;
         for (uint8_t k = 0; k < t.spellCount; ++k) b.spells[k] = t.spells[k];
         b.mapId = data_->mapId;
-        b.zoneId = data_->zoneId;
+        b.zoneId = world_.zoneId() ? world_.zoneId() : data_->zoneId;
         if (b.x == 0 && b.y == 0) {
             b.x = data_->spawnX + 2.0f + (float)i;
             b.y = data_->spawnY + 2.0f;
@@ -729,7 +729,7 @@ void OfflineSession::sendPartyStats() {
         w.u16((uint16_t)std::max<int32_t>(0, b->power));
         w.u16((uint16_t)b->maxPower);
         w.u16(b->level);
-        w.u16((uint16_t)(data_ ? data_->zoneId : 0));
+        w.u16((uint16_t)(world_.zoneId() ? world_.zoneId() : (data_ ? data_->zoneId : 0)));
         send(SMSG_PARTY_MEMBER_STATS_FULL, w.b);
     }
 }
@@ -1621,7 +1621,7 @@ void OfflineSession::handleQuery(uint16_t op, const Bytes& data, uint32_t nowMs)
                 w.u16((uint16_t)std::max<int32_t>(0, b->power));
                 w.u16((uint16_t)b->maxPower);
                 w.u16(b->level);
-                w.u16((uint16_t)(data_ ? data_->zoneId : 0));
+                w.u16((uint16_t)(world_.zoneId() ? world_.zoneId() : (data_ ? data_->zoneId : 0)));
                 send(SMSG_PARTY_MEMBER_STATS_FULL, w.b);
                 break;
             }
@@ -1886,6 +1886,9 @@ void OfflineSession::dispatchEvents(uint32_t nowMs) {
                 break;
             case SimEvent::Chat:
                 if (e.text[0]) sendChat(0x01, e.a, std::string((const char*)e.text));
+                break;
+            case SimEvent::ZoneChanged:
+                save_.player.zoneId = (uint32_t)e.value;
                 break;
             case SimEvent::PowerChanged:
                 if (a && a->self) sendSelfFields();

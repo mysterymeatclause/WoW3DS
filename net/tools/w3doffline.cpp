@@ -15,6 +15,11 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <psapi.h>
+#endif
+
 #include "../offline/offline_bots.hpp"
 #include "../offline/offline_data.hpp"
 #include "../offline/offline_nn.hpp"
@@ -26,6 +31,15 @@ using namespace w3n::offline;
 namespace {
 
 const char* kTempSave = "w3doffline_profile.w3d";
+
+unsigned long processPeakKb() {
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc))
+        return (unsigned long)(pmc.PeakWorkingSetSize / 1024);
+#endif
+    return 0;
+}
 
 void sessionCleanup() {
     remove(kTempSave);
@@ -349,6 +363,118 @@ int benchmark(const WorldData& data, const char* modelPath, int episodes) {
     return 0;
 }
 
+uint32_t totalSpawns(const WorldData& data) {
+    if (!data.streamed) return (uint32_t)data.spawns.size();
+    uint32_t n = 0;
+    for (const RegionInfo& r : data.regions) n += r.spawnCount;
+    return n;
+}
+
+int streamWalk(const WorldData& data, int steps) {
+    Sim sim;
+    if (!sim.begin(data)) return 1;
+    sim.session.setSink(nullptr);
+    World& w = *sim.w;
+    Entity* p = w.player();
+    if (!p) return 1;
+    std::printf("stream walk: %s\n", data.name.c_str());
+    std::printf("  global bytes %llu, region index %llu, regions %u, tiles/region %u, spawns %u, open %uus\n",
+                (unsigned long long)(data.pack ? data.pack->stats().globalBytes : 0),
+                (unsigned long long)(data.pack ? data.pack->stats().indexBytes : 0),
+                (unsigned)data.regions.size(), data.regionTiles, totalSpawns(data),
+                data.pack ? data.pack->stats().openUs : 0);
+    std::printf("  WorldData resident at start: %zu B; process peak RSS %lu KB\n",
+                data.memoryBytes(), processPeakKb());
+    auto dump = [&](const char* where) {
+        const WorldPack::Stats* ps = data.pack ? &data.pack->stats() : nullptr;
+        const World::StreamStats& ss = w.streamStats();
+        std::printf("  %-12s active=%u resident=%u/%u spawns=%u loads=%u evict=%u read=%lluKB "
+                    "lastRead=%uus maxRead=%uus update=%uus maxUpdate=%uus zone=%u states=%u\n",
+                    where, ss.activeCreatures,
+                    ps ? ps->residentRegions : 0, (unsigned)data.regions.size(),
+                    ps ? ps->residentSpawns : 0, ps ? ps->regionLoads : 0, ps ? ps->evictions : 0,
+                    (unsigned long long)((ps ? ps->readBytes : 0) / 1024),
+                    ps ? ps->lastReadUs : 0, ps ? ps->maxReadUs : 0,
+                    ss.lastUpdateUs, ss.maxUpdateUs, w.zoneId(), ss.stateEntries);
+    };
+    dump("start");
+    const int limit = steps > 0 ? std::min<int>(steps, (int)data.regions.size()) : (int)data.regions.size();
+    for (int i = 0; i < limit; ++i) {
+        const RegionInfo& r = data.regions[(size_t)i];
+        if (data.pack) {
+            std::string e;
+            data.pack->loadRegion(r.id, e);
+            std::vector<Spawn> all;
+            data.pack->collectSpawns(all);
+            float sx = 0, sy = 0, sz = 0;
+            int n = 0;
+            for (const Spawn& s : all) {
+                if (s.x < r.minX || s.x > r.maxX || s.y < r.minY || s.y > r.maxY) continue;
+                sx += s.x; sy += s.y; sz += s.z;
+                if (++n >= 32) break;
+            }
+            if (!n) continue;
+            w.setPosition(*p, sx / n, sy / n, sz / n, 0.0f);
+        } else {
+            w.setPosition(*p, (r.minX + r.maxX) * 0.5f, (r.minY + r.maxY) * 0.5f, p->z, 0.0f);
+        }
+        for (int k = 0; k < 8; ++k) { sim.now += 50; w.step(sim.now); }
+        dump("walk");
+    }
+    std::printf("  WorldData resident at end: %zu B; pack resident: %zu B; process peak RSS %lu KB\n",
+                data.memoryBytes(), data.pack ? data.pack->residentBytes() : 0, processPeakKb());
+    return 0;
+}
+
+int streamState(const WorldData& data) {
+    Sim sim;
+    if (!sim.begin(data)) return 1;
+    sim.session.setSink(nullptr);
+    World& w = *sim.w;
+    Entity* p = w.player();
+    if (!p) return 1;
+    std::vector<Spawn> all;
+    if (!data.pack) { std::printf("STREAM STATE: not a v3 pack\n"); return 1; }
+    std::string streamErr;
+    if (data.regions.empty()) { std::printf("STREAM STATE: no regions\n"); return 1; }
+    data.pack->loadRegion(data.regions.front().id, streamErr);
+    data.pack->collectSpawns(all);
+    if (all.empty()) { std::printf("STREAM STATE: no spawns\n"); return 1; }
+    w.setPosition(*p, all[0].x, all[0].y, all[0].z, 0.0f);
+    for (int k = 0; k < 12; ++k) { sim.now += 50; w.step(sim.now); }
+
+    Entity* victim = nullptr;
+    uint32_t spawnGuid = 0;
+    for (int i = 0; i < kMaxEntities; ++i) {
+        Entity* e = w.byIndex(i);
+        if (e && e->used && e->objType == 3) {
+            victim = e;
+            spawnGuid = (uint32_t)(e->guid & 0xFFFFFFFFu);
+            break;
+        }
+    }
+    if (!victim || !spawnGuid) { std::printf("STREAM STATE: no active creature\n"); return 1; }
+    victim->dead = true;
+    victim->looted = true;
+    victim->hp = 0;
+    victim->respawnAtMs = sim.now + 60000;
+
+    // Walk to the farthest region and back; the dead/looted state must survive both evictions.
+    const RegionInfo& farRegion = data.regions.back();
+    w.setPosition(*p, (farRegion.minX + farRegion.maxX) * 0.5f,
+                  (farRegion.minY + farRegion.maxY) * 0.5f, p->z, 0.0f);
+    for (int k = 0; k < 24; ++k) { sim.now += 50; w.step(sim.now); }
+    w.setPosition(*p, all[0].x, all[0].y, all[0].z, 0.0f);
+    for (int k = 0; k < 24; ++k) { sim.now += 50; w.step(sim.now); }
+
+    const bool stateKept = w.streamStats().stateEntries > 0;
+    const bool absent = w.entity(0xF130000000000000ull | (uint64_t)spawnGuid) == nullptr;
+    std::printf("STREAM STATE: stateEntries=%u deadSpawnAbsent=%s guid=%u -> %s\n",
+                w.streamStats().stateEntries, absent ? "yes" : "no", spawnGuid,
+                (stateKept && absent) ? "PASS" : "FAIL");
+    return (stateKept && absent) ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -366,13 +492,18 @@ int main(int argc, char** argv) {
     const char* mode = argc >= 2 ? argv[1] : "--check";
     if (!std::strcmp(mode, "--check")) {
         std::printf("pack: %s (%u creatures, %u spawns, %u items, %u spells, %u quests)\n", data.name.c_str(),
-                    (unsigned)data.creatures.size(), (unsigned)data.spawns.size(), (unsigned)data.items.size(),
+                    (unsigned)data.creatures.size(), totalSpawns(data), (unsigned)data.items.size(),
                     (unsigned)data.spells.size(), (unsigned)data.quests.size());
         const std::vector<std::string> problems = data.validate();
         for (const std::string& p : problems) std::printf("  problem: %s\n", p.c_str());
         std::printf("OFFLINE DATA: %s\n", problems.empty() ? "PASS" : "FAIL");
         return problems.empty() ? 0 : 1;
     }
+    if (!std::strcmp(mode, "--stream-walk")) {
+        const int steps = argc >= 3 ? std::atoi(argv[2]) : 0;
+        return streamWalk(data, steps);
+    }
+    if (!std::strcmp(mode, "--stream-state")) return streamState(data);
     if (!std::strcmp(mode, "--fight")) return runFight(data);
     if (!std::strcmp(mode, "--bench")) {
         const char* model = argc >= 3 ? argv[2] : nullptr;
@@ -383,6 +514,7 @@ int main(int argc, char** argv) {
         const int episodes = argc >= 4 ? std::atoi(argv[3]) : 40;
         return genData(data, argv[2], episodes);
     }
-    std::printf("usage: w3doffline --check [pack.w3do] | --fight [pack.w3do] | --gen-data out.csv [episodes] [pack.w3do]\n");
+    std::printf("usage: w3doffline --check [pack.w3do] | --fight [pack.w3do] | --gen-data out.csv [episodes] [pack.w3do]\n"
+                "       w3doffline --stream-walk [steps] pack.w3do\n");
     return 2;
 }

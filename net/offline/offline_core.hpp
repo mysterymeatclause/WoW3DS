@@ -18,6 +18,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -185,11 +186,24 @@ struct QuestDef {
 };
 
 struct Spawn {
+    uint32_t guid = 0;                 // stable creature.guid in v3 packs
     uint32_t entry = 0;
     float x = 0, y = 0, z = 0, o = 0;
     uint32_t respawnMs = 25000;
     uint8_t elite = 0;
 };
+
+struct RegionInfo {
+    uint32_t id = 0;
+    uint32_t zoneId = 0;
+    uint16_t tx0 = 0, ty0 = 0, tx1 = 0, ty1 = 0;
+    float minX = 0, minY = 0, maxX = 0, maxY = 0;
+    uint32_t spawnCount = 0;
+    uint32_t bodyOffset = 0, bodySize = 0;
+    uint8_t codec = 0;
+};
+
+class WorldPack;
 
 struct HostilePair { uint32_t a = 0, b = 0; };
 
@@ -211,12 +225,19 @@ struct WorldData {
     std::vector<QuestDef> quests;
     std::vector<HostilePair> hostility;
     std::array<BotTemplate, kMaxParty> bots{};
+    // W3DO v3: spawns live in indexed region blocks on the SD card.
+    bool streamed = false;
+    uint32_t regionTiles = 0;
+    std::vector<RegionInfo> regions;
+    std::shared_ptr<WorldPack> pack;
 
     const CreatureTemplate* creature(uint32_t entry) const;
     const LootTable* lootTable(uint32_t id) const;
     const ItemTemplate* item(uint32_t entry) const;
     const SpellDef* spell(uint32_t id) const;
     bool hostile(uint32_t a, uint32_t b) const;
+    // Approximate resident bytes of the parsed catalogs and the region index.
+    size_t memoryBytes() const;
     // Referential integrity report for the converter-side validator and the runtime loader.
     std::vector<std::string> validate() const;
 };
@@ -244,6 +265,16 @@ struct LootSlotState {
     uint8_t category = 0;
     uint8_t quality = 0;
     bool protectedItem = false;        // rare/epic: player-only unless the policy allows otherwise
+};
+
+// Saved when a creature leaves the active entity pool. Only deliberate/mutating state is kept;
+// an untouched alive creature is simply respawned from its immutable spawn record.
+struct SpawnRuntimeState {
+    uint32_t guid = 0;
+    uint32_t respawnAtMs = 0;
+    uint32_t money = 0;
+    uint8_t dead = 0, looted = 0, lootCount = 0, used = 0;
+    LootSlotState loot[kMaxLoot];
 };
 
 struct Entity {
@@ -339,7 +370,7 @@ struct SimEvent {
         CastStarted = 7, CastFinished = 8, CastFailed = 9, AttackStarted = 10, AttackStopped = 11,
         AuraApplied = 12, AuraRemoved = 13, AttackError = 14, Message = 15, Looted = 16,
         ThreatChanged = 17, PowerChanged = 18, ItemGained = 19, QuestProgress = 20, QuestComplete = 21,
-        ItemMoved = 22, Equipped = 23, CompanionLevel = 24, Chat = 25,
+        ItemMoved = 22, Equipped = 23, CompanionLevel = 24, Chat = 25, ZoneChanged = 26,
     };
     uint8_t type = 0;
     uint64_t a = 0, b = 0;             // actor / target (or victim / attacker)
@@ -512,6 +543,13 @@ public:
     void restoreQuestLog(const std::vector<QuestLogEntry>& q) { questLog_ = q; }
     void setLootSettings(const LootSettings& s) { loot_ = s; }
     const LootSettings& lootSettings() const { return loot_; }
+    uint32_t zoneId() const { return zoneId_; }
+    struct StreamStats {
+        uint32_t activeCreatures = 0, activations = 0, deactivations = 0, stateEntries = 0;
+        uint32_t updates = 0, peakResidentSpawns = 0;
+        uint32_t lastUpdateUs = 0, maxUpdateUs = 0;
+    };
+    const StreamStats& streamStats() const { return streamStats_; }
     bool claimLoot(Entity& corpse, int slot, int owner, uint32_t nowMs);   // false = no space / invalid
     int distributeLoot(Entity& corpse, uint32_t nowMs);                   // smart auto; returns claims
     uint32_t itemCount() const { return itemCount_; }
@@ -566,6 +604,11 @@ public:
 
 private:
     void spawnCreature(const Spawn& s, uint32_t nowMs, int index);
+    void updateStreaming(uint32_t nowMs);
+    void saveEntityState(Entity& e);
+    SpawnRuntimeState* findSpawnState(uint32_t guid);
+    SpawnRuntimeState& ensureSpawnState(uint32_t guid);
+    void applySpawnState(Entity& e, const SpawnRuntimeState& st, uint32_t nowMs);
     Entity& allocate(uint64_t guid);
     void emit(uint8_t type, uint64_t a, uint64_t b, uint32_t spell, int32_t value, uint8_t school = 0, uint8_t flags = 0);
     void emitText(uint8_t type, uint64_t a, const char* text);
@@ -612,6 +655,20 @@ private:
     bool (*groundFn_)(float, float, float, float*) = nullptr;
     PartyLanguage language_;
     PartyBrain brain_;
+
+    // ---- streamed world state (v3)
+    struct SpawnStateSlot {
+        SpawnRuntimeState state;
+        uint32_t lastUse = 0;
+    };
+    static constexpr int kMaxSpawnStates = 1024;
+    std::unique_ptr<SpawnStateSlot[]> spawnStates_;
+    uint32_t spawnStateClock_ = 0;
+    uint32_t zoneId_ = 0;
+    uint32_t lastStreamMs_ = 0;
+    float lastStreamX_ = 0, lastStreamY_ = 0;
+    std::vector<Spawn> streamCandidates_;
+    StreamStats streamStats_;
 };
 
 // A tiny helper shared by the data loader, the server and the tests.

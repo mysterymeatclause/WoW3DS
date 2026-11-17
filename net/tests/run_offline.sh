@@ -20,7 +20,7 @@ mkdir -p "$OUT"
 EXE=""
 LIBS=""
 case "$(uname -s)" in
-    MINGW*|MSYS*|CYGWIN*) EXE=".exe"; LIBS="-lws2_32 -lbcrypt" ;;
+    MINGW*|MSYS*|CYGWIN*) EXE=".exe"; LIBS="-lws2_32 -lbcrypt -lpsapi" ;;
 esac
 
 # Native Windows GCC needs a Windows-style temp directory; MSYS's /tmp is not accepted and GCC
@@ -37,7 +37,7 @@ SRC="$N/client.cpp $N/crypto.cpp $N/socket.cpp $N/inflate.cpp $N/movement.cpp $N
 $N/game.cpp $N/game_social.cpp $N/game_spells.cpp $N/game_items.cpp $N/game_life.cpp $N/result_text.cpp \
 $N/factions.cpp $N/game_factions.cpp $N/game_vendor.cpp $N/game_quests.cpp $N/game_group.cpp $N/game_pet.cpp \
 $N/game_friends.cpp $N/game_services.cpp $N/game_mail.cpp $N/game_auction.cpp $N/game_trade.cpp $N/game_water.cpp \
-$N/tables.cpp $N/offline/offline_data.cpp $N/offline/offline_world.cpp $N/offline/offline_bots.cpp \
+$N/tables.cpp $N/offline/offline_data.cpp $N/offline/offline_stream.cpp $N/offline/offline_world.cpp $N/offline/offline_bots.cpp \
 $N/offline/offline_nn.cpp $N/offline/offline_save.cpp $N/offline/offline_server.cpp \
 $N/offline/offline_items.cpp $N/offline/offline_commands.cpp $N/offline/party_lang.cpp $N/offline/party_brain.cpp"
 
@@ -53,6 +53,11 @@ echo "== exporting the sample world pack"
 # Profile test data: a Turtle-labelled pack is explicitly synthetic, never a real Turtle DB export.
 "$PY" "$ROOT/tools/offline_data/export_offline_data.py" --sample "$OUT/offline_sample_turtle.w3do" --profile turtle --synthetic
 "$PY" "$ROOT/tools/offline_data/export_offline_data.py" --verify "$OUT/offline_sample_turtle.w3do"
+# v3 streaming path: the same sample split into indexed regions, then loaded/deactivated on the PC.
+"$PY" "$ROOT/tools/offline_data/export_offline_data.py" --sample "$OUT/offline_sample_v3.w3do" --pack-version 3
+"$PY" "$ROOT/tools/offline_data/export_offline_data.py" --verify "$OUT/offline_sample_v3.w3do"
+"$OUT/w3doffline$EXE" --check "$OUT/offline_sample_v3.w3do"
+"$OUT/w3doffline$EXE" --stream-state "$OUT/offline_sample_v3.w3do"
 
 echo "== P7.2 language package"
 if [ -f "$ROOT/tools/party_lang/party_en.w3lang" ]; then
