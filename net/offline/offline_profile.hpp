@@ -23,6 +23,7 @@ struct ProfilePaths {
     const char* samplePack;
     const char* savePath;
     const char* aiModel;
+    const char* tacticalModel;   // W3GR v1 GRU policy (optional; W3NN stays the fallback)
     const char* languageModel;   // P7.2 conversational package (profile-specific)
     const char* assetRoot;
     const char* legacyWorldPack;  // Vanilla-only migration input; never used by Turtle.
@@ -39,6 +40,7 @@ inline const ProfilePaths& profilePaths(ProfileId id) {
         "sdmc:/3ds/w3dproto/profiles/vanilla/world_sample.w3do",
         "sdmc:/3ds/w3dproto/profiles/vanilla/saves/profile.w3d",
         "sdmc:/3ds/w3dproto/profiles/vanilla/party.w3nn",
+        "sdmc:/3ds/w3dproto/profiles/vanilla/party.w3gr",
         "sdmc:/3ds/w3dproto/profiles/vanilla/party_en.w3lang",
         "sdmc:/3ds/w3dproto/profiles/vanilla/assets",
         "sdmc:/3ds/w3dproto/offline.w3do",
@@ -53,6 +55,7 @@ inline const ProfilePaths& profilePaths(ProfileId id) {
         "sdmc:/3ds/w3dproto/profiles/turtle/world_sample.w3do",
         "sdmc:/3ds/w3dproto/profiles/turtle/saves/profile.w3d",
         "sdmc:/3ds/w3dproto/profiles/turtle/party.w3nn",
+        "sdmc:/3ds/w3dproto/profiles/turtle/party.w3gr",
         "sdmc:/3ds/w3dproto/profiles/turtle/party_en.w3lang",
         "sdmc:/3ds/w3dproto/profiles/turtle/assets",
         nullptr,

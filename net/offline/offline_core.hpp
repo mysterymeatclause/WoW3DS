@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "../wire.hpp"
+#include "events/world_event.hpp"
 #include "party_brain.hpp"
 #include "party_lang.hpp"
 
@@ -339,7 +340,7 @@ struct SimEvent {
         CastStarted = 7, CastFinished = 8, CastFailed = 9, AttackStarted = 10, AttackStopped = 11,
         AuraApplied = 12, AuraRemoved = 13, AttackError = 14, Message = 15, Looted = 16,
         ThreatChanged = 17, PowerChanged = 18, ItemGained = 19, QuestProgress = 20, QuestComplete = 21,
-        ItemMoved = 22, Equipped = 23, CompanionLevel = 24, Chat = 25,
+        ItemMoved = 22, Equipped = 23, CompanionLevel = 24, Chat = 25, Emote = 26,
     };
     uint8_t type = 0;
     uint64_t a = 0, b = 0;             // actor / target (or victim / attacker)
@@ -485,6 +486,12 @@ public:
     int eventCount() const { return eventCount_; }
     void clearEvents() { eventCount_ = 0; }
 
+    // ---- semantic AI event bus (see events/world_event.hpp). Only the World publishes.
+    WorldEventBus& aiEvents() { return aiEvents_; }
+    const WorldEventBus& aiEvents() const { return aiEvents_; }
+    // Verified in-game emote: the id must be on the client whitelist, otherwise nothing is sent.
+    bool sendEmote(int botIndex, uint32_t emoteId, uint32_t nowMs);
+
     // ---- loot (called by the server on CMSG_LOOT / loot take)
     bool openLoot(Entity& corpse, uint32_t nowMs, std::string* why = nullptr);
     bool takeLoot(Entity& corpse, int slot, uint32_t nowMs);
@@ -569,6 +576,9 @@ private:
     Entity& allocate(uint64_t guid);
     void emit(uint8_t type, uint64_t a, uint64_t b, uint32_t spell, int32_t value, uint8_t school = 0, uint8_t flags = 0);
     void emitText(uint8_t type, uint64_t a, const char* text);
+    // Publish a verified semantic event; importance 255 uses the type's default.
+    void aiEvent(uint8_t type, const Entity* src, const Entity* tgt, int32_t value = 0,
+                 uint32_t data = 0, const char* text = nullptr);
     void tickEntity(Entity& e, uint32_t nowMs, bool isPlayer);
     void tickCreature(Entity& e, uint32_t nowMs);
     void tickBot(Entity& e, uint32_t nowMs);
@@ -612,6 +622,8 @@ private:
     bool (*groundFn_)(float, float, float, float*) = nullptr;
     PartyLanguage language_;
     PartyBrain brain_;
+    WorldEventBus aiEvents_;
+    bool partyInCombat_ = false;
 };
 
 // A tiny helper shared by the data loader, the server and the tests.

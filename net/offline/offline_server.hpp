@@ -19,8 +19,10 @@
 #include <vector>
 
 #include "../client.hpp"
+#include "companion_ai.hpp"
 #include "offline_core.hpp"
 #include "offline_save.hpp"
+#include "tactical_gru.hpp"
 
 namespace w3n {
 namespace offline {
@@ -28,6 +30,11 @@ namespace offline {
 class OfflineSession {
 public:
     using PacketSink = std::function<void(uint16_t opcode, const Bytes& data)>;
+
+    OfflineSession() = default;
+    ~OfflineSession();
+    OfflineSession(const OfflineSession&) = delete;
+    OfflineSession& operator=(const OfflineSession&) = delete;
 
     void setup(const WorldData* data, const char* savePath, const char* profileKey = "vanilla");
     // Load the profile, or create a fresh one. The four companions come from the .w3do templates.
@@ -46,6 +53,13 @@ public:
     uint32_t mapId() const { return mapId_; }
     World& world() { return world_; }
     const World& world() const { return world_; }
+    CompanionAI& ai() { return ai_; }
+    const CompanionAI& ai() const { return ai_; }
+    TacticalPolicy& tactical() { return tactical_; }
+    // Optional W3GR model; loading it also installs it as the process-wide policy. The W3NN and
+    // Utility AI fallbacks remain active when the file is missing or invalid.
+    bool loadTacticalModel(const char* path);
+    bool tacticalLoaded() const { return tacticalLoaded_; }
     const OfflineSaveData& saveData() const { return save_; }
     const std::string& lastError() const { return lastError_; }    void setGroundQuery(bool (*fn)(float, float, float, float*)) { world_.setGroundQuery(fn); }
     void setSink(PacketSink s) { sink_ = std::move(s); }
@@ -118,6 +132,9 @@ private:
     OfflineSaveData save_;
     std::vector<Character> chars_;
     World world_;
+    CompanionAI ai_;
+    TacticalPolicy tactical_;
+    bool tacticalLoaded_ = false;
     std::vector<std::pair<uint16_t, Bytes>> incoming_;
     std::vector<std::pair<uint16_t, Bytes>> outgoing_;
     PacketSink sink_;

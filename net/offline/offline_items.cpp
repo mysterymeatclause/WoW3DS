@@ -514,6 +514,7 @@ bool World::equipFromBag(int owner, uint64_t id, uint32_t nowMs) {
     refreshProfileItems(owner);
     recalcStats(owner);
     emit(SimEvent::Equipped, p.guid, it->entry, 0, slot, 0, (uint8_t)owner);
+    if (owner > 0) aiEvent(AiEquipped, bot(owner - 1), nullptr, 0, it->entry);
     noteEquipped(owner, it->entry);
     (void)nowMs;
     return true;
@@ -673,6 +674,7 @@ bool World::claimLoot(Entity& corpse, int slot, int owner, uint32_t nowMs) {
             s.taken = true;
             s.instanceId = it->id;
             emit(SimEvent::ItemGained, p.guid, s.item, 0, add, 0, (uint8_t)owner);
+            if (owner > 0 && s.quality >= 2) aiEvent(AiLoot, bot(owner - 1), nullptr, add, s.item);
             break;
         }
         if (s.taken) {
@@ -690,6 +692,7 @@ bool World::claimLoot(Entity& corpse, int slot, int owner, uint32_t nowMs) {
     s.taken = true;
     s.instanceId = id;
     emit(SimEvent::ItemGained, p.guid, s.item, 0, s.count, 0, (uint8_t)owner);
+    if (owner > 0 && s.quality >= 2) aiEvent(AiLoot, bot(owner - 1), nullptr, s.count, s.item);
     bool left = false;
     for (int i = 0; i < corpse.lootCount; ++i) left = left || !corpse.loot[(size_t)i].taken;
     if (!left && !corpse.lootMoney) corpse.looted = true;

@@ -24,7 +24,7 @@ OPENDSP_TAG ?= v1.3.1
 
 TARGET		:=	w3dproto
 BUILD		:=	build
-SOURCES		:=	source ../net ../net/offline
+SOURCES		:=	source ../net ../net/offline ../net/offline/events ../net/offline/movement ../net/offline/personality ../net/offline/emotions ../net/offline/memory ../net/offline/dialogue
 DATA		:=	data
 INCLUDES	:=	include ../common ../net $(OPENDSP_REL)/include
 GRAPHICS	:=

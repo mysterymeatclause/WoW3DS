@@ -19,11 +19,21 @@
 #include <string>
 
 #include "../game.hpp"
+#include "../offline/companion_ai.hpp"
 #include "../offline/offline_data.hpp"
 #include "../offline/offline_nn.hpp"
 #include "../offline/offline_profile.hpp"
 #include "../offline/offline_server.hpp"
 #include "../offline/party_lang.hpp"
+#include "../offline/tactical_gru.hpp"
+#include "../offline/events/world_event.hpp"
+#include "../offline/movement/human_movement.hpp"
+#include "../offline/personality/companion_personality.hpp"
+#include "../offline/personality/relationship_engine.hpp"
+#include "../offline/emotions/emotion_engine.hpp"
+#include "../offline/emotions/emote_resolver.hpp"
+#include "../offline/memory/companion_memory.hpp"
+#include "../offline/dialogue/dialogue_manager.hpp"
 
 using namespace w3n;
 using namespace w3n::offline;
@@ -32,6 +42,8 @@ static int g_ok = 0, g_fail = 0;
 static bool g_verbose = false;
 static std::string g_langPath = "build/offline/party_en.w3lang";
 static std::string g_turtlePack = "build/offline/offline_sample_turtle.w3do";
+static std::string g_gruPath = "build/offline/party.w3gr";
+static std::string g_gruGolden = "build/offline/party.w3gr.golden";
 #define CHECK(c, ...) do { if (c) { ++g_ok; if (g_verbose) { std::printf("ok %d\n", __LINE__); std::fflush(stdout); } } else { ++g_fail; std::printf("FAIL line %d: ", __LINE__); std::printf(__VA_ARGS__); std::printf("\n"); std::fflush(stdout); } } while (0)
 
 namespace {
@@ -181,6 +193,8 @@ int main(int argc, char** argv) {
     const char* golden = argc > 1 ? argv[1] : nullptr;
     g_langPath = argc > 3 ? argv[3] : "build/offline/party_en.w3lang";
     g_turtlePack = argc > 4 ? argv[4] : "build/offline/offline_sample_turtle.w3do";
+    g_gruPath = argc > 5 ? argv[5] : "build/offline/party.w3gr";
+    g_gruGolden = argc > 6 ? argv[6] : "build/offline/party.w3gr.golden";
     const char* savePath = "offline_test_save.w3d";
     remove(savePath);
     remove("offline_test_save.w3d.bak");
@@ -1114,6 +1128,216 @@ int main(int argc, char** argv) {
     h.session.leaveWorld();
     remove(savePath);
     remove("offline_test_save.w3d.bak");
+
+    // ---------------------------------------------------------------- 10. Companion AI 2.0
+    {
+        Harness a;
+        std::string aerr;
+        const char* aiSave = "offline_ai.w3d";
+        remove(aiSave); remove("offline_ai.w3d.bak"); remove("offline_ai.w3d.aimem");
+        remove("offline_ai.w3d.rel"); remove("offline_ai.w3d.rel.bak");
+        remove("offline_ai.w3d.per"); remove("offline_ai.w3d.per.bak");
+        CHECK(a.start(data, aiSave, aerr), "AI session: %s", aerr.c_str());
+        World& w = a.session.world();
+        CompanionAI& ai = a.session.ai();
+        a.run(400);
+        CHECK(ai.active(), "the AI coordinator is active in the world");
+
+        // Four distinguishable, bounded personalities.
+        bool distinct = true, bounded = true;
+        for (int i = 0; i < 4; ++i) {
+            const CompanionPersonality& p = ai.personalities().personality(i);
+            bounded = bounded && p.base[TraitBravery] <= 100 && p.base[TraitCompassion] <= 100 &&
+                      p.trait(TraitHumor) <= 100 && p.style[0] != '\0';
+            for (int j = 0; j < i; ++j)
+                distinct = distinct && std::strcmp(p.style, ai.personalities().personality(j).style) != 0;
+        }
+        CHECK(bounded, "personality traits are bounded and named");
+        CHECK(distinct, "the four companions have distinct voice styles");
+        CHECK(ai.personalities().personality(0).trait(TraitBravery) >
+                  ai.personalities().personality(1).trait(TraitBravery),
+              "the warrior is braver than the priest");
+        CHECK(ai.personalities().personality(1).trait(TraitCompassion) >
+                  ai.personalities().personality(0).trait(TraitCompassion),
+              "the priest is more compassionate than the warrior");
+
+        // Relationships: directional, seeded, event-driven, no time decay.
+        CHECK(ai.relationships().get(1, 0, RelTrust) >= 50, "companion trust in the player is seeded");
+        CHECK(ai.relationships().get(0, 1, RelTrust) != ai.relationships().get(1, 0, RelTrust) ||
+                  ai.relationships().get(0, 1, RelAffinity) != ai.relationships().get(1, 0, RelAffinity),
+              "relationships are directional");
+        Entity* tank = w.bot(0);
+        Entity* healer = w.bot(1);
+        CHECK(tank && healer, "tank and healer exist");
+        const int trustBefore = ai.relationships().get(1, 2, RelTrust);   // tank -> healer
+        if (tank && healer) {
+            tank->hp = tank->maxHp / 2;
+            w.applyHeal(*healer, *tank, 40, 2061, a.now);
+            a.run(150);
+            CHECK(ai.relationships().get(1, 2, RelTrust) > trustBefore,
+                  "a verified heal raises the tank's trust in the healer");
+            const int stable = ai.relationships().get(1, 2, RelTrust);
+            a.run(2500);
+            CHECK(ai.relationships().get(1, 2, RelTrust) == stable,
+                  "relationships do not decay with time");
+        }
+
+        // Emotions react to the same verified event; the emote whitelist is enforced.
+        CHECK(ai.emotions().dominant(0) == EmotionGrateful || ai.emotions().dominant(0) == EmotionHappy,
+              "a heal produces a grateful/happy emotion (%s)", ai.emotions().dominantName(0));
+        CHECK(isVerifiedEmote(4) && isVerifiedEmote(2) && isVerifiedEmote(18), "core emotes are verified");
+        CHECK(!isVerifiedEmote(9999) && emoteAnimation(9999) == 0, "unknown emote ids are rejected");
+        CHECK(EmoteResolver::resolveSuggestion("cheer") == 4, "semantic emote maps to /cheer");
+        CHECK(EmoteResolver::resolveSuggestion("a packet id 9999 please") == 0,
+              "a model cannot invent an emote id");
+        CHECK(!w.sendEmote(0, 9999, a.now), "an unknown emote id never reaches the client");
+        CHECK(w.sendEmote(0, 4, a.now), "a verified emote is sent");
+        a.run(120);
+        {
+            const WorldObject* emoteObj = a.gs.objects.find(w.bot(0)->guid);
+            CHECK(emoteObj && emoteObj->emote == 4, "SMSG_EMOTE reached the client with the right id");
+        }
+
+        // Dialogue hygiene and the deterministic fallback never depend on the language model.
+        CHECK(DialogueManager::sanitize("<bot><mage>Hello,\n\n  world   !!!", 90) == "Hello, world !!!",
+              "generated text is sanitised");
+        CHECK(DialogueManager::suggestedEmote("I could cheer now") == 4, "a valid emote suggestion is kept");
+        CHECK(DialogueManager::suggestedEmote("emote 9999") == 0, "an invented emote id is dropped");
+        {
+            DialogueManager dlg;
+            dlg.reset();
+            dlg.setLanguage(nullptr);
+            CHECK(dlg.queue(2, 3, a.now, "greet"), "a dialogue line queues");
+            DialogueLine dl;
+            CHECK(dlg.update(w, ai.personalities(), ai.emotions(), ai.relationships(), ai.memory(),
+                             a.now, &dl), "the deterministic fallback produces a line");
+            CHECK(dl.who == 2 && !dl.text.empty() && dl.text.size() <= 96,
+                  "fallback line is bounded English (%s)", dl.text.c_str());
+            CHECK(dlg.fallbacks() == 1, "the fallback path is counted");
+        }
+
+        // Bounded event bus: an overflowing producer loses old events, never memory.
+        for (int i = 0; i < kAiEventQueue + 20; ++i)
+            w.aiEvents().publish(AiDamageDealt, w.player()->guid, 0, 1);
+        CHECK(w.aiEvents().pending() <= kAiEventQueue, "event queue is bounded (%d)", w.aiEvents().pending());
+        CHECK(w.aiEvents().dropped() > 0, "overflow is counted, not hidden");
+        WorldEvent drain;
+        while (w.aiEvents().poll(drain)) {}
+        ai.pump(w, a.now);
+
+        // Movement: ranged/melee classification.
+        CHECK(isRangedCombatant(w, *w.bot(2)), "the mage is a ranged combatant");
+        CHECK(!isRangedCombatant(w, *w.bot(0)), "the warrior is a melee combatant");
+
+        // Conversation archive: a chat turn is stored with the party participant mask.
+        a.gs.sendTyped("/p hello there, friends", a.now);
+        a.run(200);
+        MemoryRecord rec[8];
+        CHECK(ai.memory().recent(2, rec, 8) > 0, "conversation memory recorded the chat turn");
+        bool sawChat = false;
+        for (int i = 0; i < ai.memory().recent(2, rec, 8); ++i)
+            sawChat = sawChat || std::strstr(rec[i].text, "hello") != nullptr;
+        CHECK(sawChat, "the player line is retrievable for a companion");
+
+        // Episodic memory from a verified boss kill.
+        Entity* boss = firstCreature(w, 299);
+        CHECK(boss != nullptr, "a wolf exists for the episode test");
+        if (boss) {
+            boss->rank = 1;
+            boss->maxHp = 60;
+            boss->hp = 60;
+            w.setPosition(*boss, w.player()->x + 3.0f, w.player()->y, w.player()->z, 0.0f);
+            w.applyDamage(*w.player(), *boss, 500, 0, 0, a.now);
+            a.run(200);
+            MemoryRecord eps[8];
+            CHECK(ai.memory().retrieve(-1, MemoryEpisode, 0, 8, eps) > 0, "a boss kill is an episodic memory");
+            CHECK(ai.personalities().personality(0).expression[TraitBravery] != 0 ||
+                      ai.personalities().personality(1).expression[TraitBravery] != 0,
+                  "a major victory drifts the personality expression");
+        }
+
+        // Versioned, profile-bound persistence.
+        const std::string relBlob = ai.relationshipBlob();
+        CHECK(relBlob.size() > 32, "relationship state serializes");
+        RelationshipEngine relCopy;
+        relCopy.configure(w);
+        CHECK(relCopy.deserialize(relBlob, ai.profileHash()), "relationship sidecar round-trips");
+        CHECK(relCopy.get(1, 2, RelTrust) == ai.relationships().get(1, 2, RelTrust),
+              "round-trip preserves directed values");
+        CHECK(!relCopy.deserialize(relBlob, ai.profileHash() ^ 0x5555u),
+              "another world profile cannot read this relationship file");
+        const std::string perBlob = ai.personalityBlob();
+        PersonalitySystem peopleCopy;
+        peopleCopy.configure(w);
+        CHECK(peopleCopy.deserialize(perBlob, ai.profileHash()), "personality sidecar round-trips");
+        CHECK(!peopleCopy.deserialize(perBlob, ai.profileHash() ^ 0x5555u),
+              "another world profile cannot read this personality file");
+
+        // Leave/re-enter: sidecars reload, the GRU starts clean, and a torn memory tail recovers.
+        const uint64_t guid = a.session.playerGuid();
+        a.session.leaveWorld();
+        CHECK(!ai.active(), "leaving the world stops the AI coordinator");
+        {
+            FILE* f = std::fopen("offline_ai.w3d.aimem", "ab");
+            CHECK(f != nullptr, "memory file exists after leaveWorld");
+            if (f) {
+                const char junk[9] = {'t', 'o', 'r', 'n', '!', '!', '\0', '\n', 'X'};
+                std::fwrite(junk, 1, sizeof junk, f);
+                std::fclose(f);
+            }
+        }
+        float pos[3] = {0, 0, 0};
+        float orient = 0;
+        CHECK(a.session.enterWorld(guid, a.now, pos, &orient), "re-entering the world works");
+        CHECK(ai.active(), "the AI coordinator starts again");
+        CHECK(ai.memory().active(), "the memory archive recovers its torn tail");
+        CHECK(ai.memory().recent(2, rec, 8) > 0, "conversation memory survived the restart");
+
+        // GRU integration: the shared model is used by every companion, with its own state.
+        if (fileExists(g_gruPath.c_str())) {
+            CHECK(a.session.loadTacticalModel(g_gruPath.c_str()), "W3GR loads inside OfflineSession: %s",
+                  g_gruPath.c_str());
+            CHECK(a.session.tactical().ready(), "the tactical policy is ready");
+            CHECK(a.session.tactical().checksum() != 0, "the model checksum is present");
+            a.session.tactical().resetStates();
+            a.session.world().setAllPartyCommands(1, a.now);
+            Entity* target = firstCreature(a.session.world(), 299);
+            if (target) {
+                World& w2 = a.session.world();
+                w2.setPosition(*target, w2.player()->x + 2.5f, w2.player()->y, w2.player()->z, 0.0f);
+                for (int i = 0; i < kMaxParty; ++i) {
+                    Entity* b = w2.bot(i);
+                    if (b) w2.setPosition(*b, w2.player()->x + 1.0f + i, w2.player()->y, w2.player()->z, 0.0f);
+                }
+                a.run(1200);
+                const uint32_t uses = a.session.tactical().inferences();
+                CHECK(uses > 0, "companions ran the GRU (%u decisions)", uses);
+                CHECK(a.session.tactical().steps(0) > 0 || a.session.tactical().steps(1) > 0 ||
+                          a.session.tactical().steps(2) > 0 || a.session.tactical().steps(3) > 0,
+                      "per-companion recurrent state advanced");
+                const int16_t* h0 = a.session.tactical().hidden(0);
+                bool nonzero = false;
+                for (int i = 0; i < kGruWidth && h0; ++i) nonzero = nonzero || h0[i] != 0;
+                CHECK(nonzero, "the GRU hidden state is active");
+            }
+            a.session.leaveWorld();
+            CHECK(tacticalPolicy() == nullptr, "leaving the world unpublishes the GRU policy");
+        } else {
+            std::printf("NOTE: W3GR model missing (%s); the GRU integration check was skipped\n",
+                        g_gruPath.c_str());
+        }
+
+        // Movement states are observable and not all identical (no robotic lockstep).
+        bool anyMoveState = false;
+        for (int i = 0; i < kMaxParty; ++i)
+            anyMoveState = anyMoveState || HumanMovementController::stateOf(i) != MovementState::Idle;
+        CHECK(anyMoveState, "the movement controller exposes role states");
+
+        remove(aiSave); remove("offline_ai.w3d.bak"); remove("offline_ai.w3d.tmp");
+        remove("offline_ai.w3d.aimem"); remove("offline_ai.w3d.aimem.tmp"); remove("offline_ai.w3d.aimem.corrupt");
+        remove("offline_ai.w3d.rel"); remove("offline_ai.w3d.rel.bak"); remove("offline_ai.w3d.rel.tmp");
+        remove("offline_ai.w3d.per"); remove("offline_ai.w3d.per.bak"); remove("offline_ai.w3d.per.tmp");
+    }
 
     std::printf("OFFLINE CORE: %d checks, %d failed -> %s\n", g_ok + g_fail, g_fail, g_fail ? "FAIL" : "PASS");
     return g_fail != 0;

@@ -408,6 +408,10 @@ bool PartyBrain::execute(World& w, const PartyParse& p, uint32_t nowMs, std::str
                         p.intent == PartyIntent::RoleDps ? 2 : 3;
             if (Entity* e = w.bot(p.who)) e->botRole = prof.role;
             w.recalcStats(1 + p.who);
+            if (Entity* e = w.bot(p.who)) {
+                w.aiEvents().setTime(w.nowMs());
+                w.aiEvents().publish(AiCompanionChanged, e->guid, e->guid);
+            }
             *acted = true;
             std::string line = lang_ ? lang_->templateFor("role_changed", personality(p.who), "I will do it.") : "I will do it.";
             static const char* names[4] = {"tank", "healer", "dps", "caster"};
@@ -422,6 +426,10 @@ bool PartyBrain::execute(World& w, const PartyParse& p, uint32_t nowMs, std::str
             prof.role = (uint8_t)((prof.role + 1) & 3);
             if (Entity* e = w.bot(p.who)) e->botRole = prof.role;
             w.recalcStats(1 + p.who);
+            if (Entity* e = w.bot(p.who)) {
+                w.aiEvents().setTime(w.nowMs());
+                w.aiEvents().publish(AiCompanionChanged, e->guid, e->guid);
+            }
             *acted = true;
             static const char* names[4] = {"tank", "healer", "dps", "caster"};
             *out = prof.name + " is now " + names[prof.role & 3] + ".";
@@ -680,6 +688,8 @@ bool PartyBrain::eventLine(World& w, int who, const std::string& intent, uint32_
 // ---------------------------------------------------------------- World hooks
 void World::handlePartyChat(const std::string& text, uint32_t nowMs) {
     if (text.empty()) return;
+    aiEvents_.setTime(nowMs ? nowMs : now_);
+    aiEvents_.publish(AiPlayerChat, player_ ? player_->guid : 0, 0, 0, 0, text.c_str());
     std::string reply;
     const int who = brain_.handle(*this, text, nowMs, &reply);
     if (!reply.empty()) speakNow(who, reply);
@@ -689,10 +699,15 @@ void World::speakNow(int who, const std::string& text) {
     if (text.empty()) return;
     // The event text buffer is bounded; chat lines are short by design.
     std::string line = text.substr(0, 150);
-    if (who >= 0 && who < kMaxParty && bots_[who])
+    if (who >= 0 && who < kMaxParty && bots_[who]) {
+        aiEvents_.setTime(now_);
+        aiEvents_.publish(AiCompanionSpoke, bots_[who]->guid, 0, 0, 0, line.c_str());
         emitText(SimEvent::Chat, bots_[who]->guid, line.c_str());
-    else if (bots_[0])
+    } else if (bots_[0]) {
+        aiEvents_.setTime(now_);
+        aiEvents_.publish(AiCompanionSpoke, bots_[0]->guid, 0, 0, 0, line.c_str());
         emitText(SimEvent::Chat, bots_[0]->guid, line.c_str());
+    }
 }
 
 }  // namespace offline

@@ -363,6 +363,8 @@ sdmc:/3ds/w3dproto/
   offline_sample.w3do     optional sample pack (fallback)
   offline/profile.w3d     the local save (created on first run)
   offline/party.w3nn      optional trained policy (deterministic AI if absent)
+  offline/party.w3gr      optional recurrent policy (W3NN/Utility AI if absent)
+  offline profile.aimem/.rel/.per   Companion AI memory, relationships and personality sidecars
   offline_trace.txt       debug trace of the offline steps (created when Offline is used)
 ```
 
@@ -396,6 +398,11 @@ memory, four personality profiles, one shared 0.2M Pure GRU packaged as `party_e
 (Q15, CRC, golden vectors), parity-safe positional embeddings in C, and a deterministic template
 fallback when the package is absent. See `docs/OFFLINE_P7_2_DESIGN.md` and
 `docs/OFFLINE_P7_2_BAKEOFF.md`.
+
+Companion AI 2.0 additions (W3GR, movement, personality/relationships, emotions/emotes, long-term
+memory, dialogue scheduling and the World event bus) are described in
+`docs/OFFLINE_AI_2_DESIGN.md`. W3NN v1 and the deterministic Utility AI remain the fallbacks, and
+the online path is untouched.
 
 Still missing (explicitly out of scope): full quest chains/gossip trees, per-NPC vendor
 inventories/restock, trainers/bank/mail/auction/trade offline, professions, manual talent trees,

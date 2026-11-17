@@ -441,6 +441,14 @@ bool LoginFlow::startOffline() {
                    "Сохранение повреждено или относится к другому профилю: создан новый профиль (копия сохранена)."));
     }
     offlineTrace("startOffline: open ok chars=%u", (unsigned)offlineSession_.characters().size());
+    const char* gruPath = paths.tacticalModel;
+    if (!fileExists(gruPath) && offlineProfile_ == w3n::offline::ProfileId::Vanilla &&
+        fileExists("sdmc:/3ds/w3dproto/party.w3gr"))
+        gruPath = "sdmc:/3ds/w3dproto/party.w3gr";
+    if (offlineSession_.loadTacticalModel(gruPath))
+        offlineTrace("startOffline: W3GR GRU loaded (%s)", gruPath);
+    else
+        offlineTrace("startOffline: W3GR GRU missing (%s); W3NN/Utility AI only", gruPath);
     const char* modelPath = paths.aiModel;
     if (!fileExists(modelPath) && offlineProfile_ == w3n::offline::ProfileId::Vanilla &&
         fileExists(kOfflineModelPath))

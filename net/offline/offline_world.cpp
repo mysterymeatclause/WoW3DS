@@ -10,6 +10,8 @@
 #include <cstdio>
 
 #include "offline_bots.hpp"
+#include "movement/human_movement.hpp"
+#include "emotions/emote_resolver.hpp"
 
 namespace w3n {
 namespace offline {
@@ -73,6 +75,9 @@ void World::reset(uint32_t nowMs, uint32_t seed, const CharacterProfile& player,
                   const std::array<CharacterProfile, kMaxParty>& bots, bool botsEnabled) {
     for (Entity& e : pool_) e = Entity();
     eventCount_ = 0;
+    aiEvents_.reset();
+    aiEvents_.setProfile(data_ && data_->profileId == "turtle" ? 1 : 0);
+    partyInCombat_ = false;
     questLog_.clear();
     player_ = nullptr;
     for (Entity*& b : bots_) b = nullptr;
@@ -377,9 +382,15 @@ void World::taunt(Entity& target, uint64_t who) {
     int32_t top = 0;
     for (uint8_t i = 0; i < target.threatCount; ++i) top = std::max(top, target.threat[i].value);
     addThreat(target, who, top + 1 - threatOf(target, who));
+    const uint64_t before = target.victim;
     target.victim = who;
     target.target = who;
     emit(SimEvent::ThreatChanged, who, target.guid, 0, top + 1);
+    // The tank pulled a creature off the healer: a verified protection event.
+    const Entity* healer = bot(1);
+    const Entity* tank = bot(0);
+    if (healer && tank && before == healer->guid && who == tank->guid && healer->guid != tank->guid)
+        aiEvent(AiProtected, tank, healer, (int32_t)healer->botIndex + 1, target.entry);
 }
 
 uint64_t World::highestThreatTarget(const Entity& e) const {
@@ -682,6 +693,10 @@ void World::applyDamage(Entity& src, Entity& dst, int32_t amount, uint32_t spell
     if (dst.powerType == 1 && dst.alive())   // rage from being hit
         dst.power = std::min<int32_t>(dst.power + 5, (int32_t)dst.maxPower);
     emit(SimEvent::Damage, src.guid, dst.guid, spell, dmg, school);
+    // Verified damage for the AI layers. Only party-involved hits are published; the ring is
+    // bounded, so a 56-entity brawl cannot grow memory.
+    if (dst.bot || dst.self) aiEvent(AiDamageTaken, &src, &dst, dmg);
+    else if (src.bot || src.self) aiEvent(AiDamageDealt, &src, &dst, dmg);
     if (dst.hp <= 0) { dst.hp = 0; onDeath(dst, src, nowMs); return; }
     if (dst.objType == 3 && src.guid) {
         addThreat(dst, src.guid, dmg);
@@ -701,6 +716,15 @@ void World::applyHeal(Entity& src, Entity& dst, int32_t amount, uint32_t spell, 
     dst.hp = std::min<int32_t>(dst.hp + amount, (int32_t)dst.maxHp);
     const int32_t healed = dst.hp - before;
     emit(SimEvent::Heal, src.guid, dst.guid, spell, healed, 0);
+    if (healed > 0 && (src.bot || src.self)) {
+        const int32_t pctBefore = dst.maxHp ? before * 100 / (int32_t)dst.maxHp : 100;
+        const int32_t pctAfter = dst.maxHp ? dst.hp * 100 / (int32_t)dst.maxHp : 100;
+        if (pctBefore < 20 && pctAfter >= 40) {
+            const int srcIndex = src.bot ? (int)src.botIndex + 1 : 0;
+            aiEvent(AiRescue, &src, &dst, srcIndex, spell);
+        }
+        aiEvent(AiHeal, &src, &dst, healed, spell);
+    }
     // Healing threat: half of the effective heal, on every creature that already has the healed
     // unit on its threat table (the vanilla "healers pull aggro" rule, simplified).
     for (Entity& e : pool_) {
@@ -750,6 +774,13 @@ void World::onDeath(Entity& e, Entity& killer, uint32_t nowMs) {
     e.moving = false;
     if (e.netMoveState == 1) e.netMoveState = 2;   // the client gets one stop at the death spot
     emit(SimEvent::Death, e.guid, killer.guid, 0, 0);
+    if (e.bot) {
+        aiEvent(AiBotDied, &killer, &e);
+    } else if (e.self) {
+        aiEvent(AiPlayerDied, &killer, &e);
+    } else if (e.objType == 3 && (killer.self || killer.bot)) {
+        if (e.rank > 0 || e.maxHp >= 600) aiEvent(AiBossDefeated, &killer, &e, 0, e.entry);
+    }
     if (e.objType == 3) {
         rollLoot(e);
         if (const CreatureTemplate* t = data_ ? data_->creature(e.entry) : nullptr) {
@@ -819,6 +850,7 @@ void World::respawn(Entity& e, uint32_t nowMs) {
     e.moving = false;
     applyGround(e);
     emit(SimEvent::Respawn, e.guid, 0, 0, 0);
+    if (e.bot || e.self) aiEvent(AiResurrected, &e, nullptr);
 }
 
 void World::rollLoot(Entity& e) {
@@ -860,7 +892,9 @@ bool World::openLoot(Entity& corpse, uint32_t nowMs, std::string* why) {
     if (!corpse.dead) { if (why) *why = "That creature is still alive."; return false; }
     if (corpse.looted) { if (why) *why = "There is nothing left to loot."; return false; }
     if (!player_) return false;
-    if (dist2d(player_->x, player_->y, corpse.x, corpse.y) > 6.0f) {
+    // 8 yd instead of the strict 6 yd: a party fight can legitimately drag a kill two yards while
+    // the companions keep it off the healer. Combat rules are unaffected.
+    if (dist2d(player_->x, player_->y, corpse.x, corpse.y) > 8.0f) {
         if (why) *why = "You are too far away to loot that corpse.";
         return false;
     }
@@ -909,6 +943,7 @@ void World::addXp(Entity& e, uint32_t xp, uint32_t nowMs) {
     p.xp = e.levelXp;
     p.nextXp = e.nextLevelXp;
     if (leveled) {
+        aiEvent(AiLevelUp, &e, nullptr, (int32_t)e.level);
         recalcStats(0);
         e.hp = (int32_t)e.maxHp;
         e.power = (int32_t)e.maxPower;
@@ -1082,18 +1117,43 @@ void World::step(uint32_t nowMs) {
     // Too far behind (a long loading screen): drop the backlog rather than run a burst of catch-up.
     if (nowMs - lastStepMs_ > 8 * kSimStepMs) lastStepMs_ = nowMs;
     now_ = nowMs;
+
+    // Verified party-combat transition. This is a World fact, not a model guess.
+    bool inCombat = player_ && player_->victim != 0;
+    for (int i = 0; i < kMaxParty && !inCombat; ++i)
+        if (bots_[i] && bots_[i]->alive() && bots_[i]->victim) inCombat = true;
+    if (inCombat != partyInCombat_) {
+        partyInCombat_ = inCombat;
+        aiEvent(inCombat ? AiCombatStarted : AiCombatEnded, player_, nullptr);
+    }
+}
+
+// ---------------------------------------------------------------- semantic AI events
+void World::aiEvent(uint8_t type, const Entity* src, const Entity* tgt, int32_t value,
+                    uint32_t data, const char* text) {
+    aiEvents_.setTime(now_);
+    aiEvents_.publish(type, src ? src->guid : 0, tgt ? tgt->guid : 0, value, data, text);
+}
+
+bool World::sendEmote(int botIndex, uint32_t emoteId, uint32_t nowMs) {
+    if (botIndex < 0 || botIndex >= kMaxParty) return false;
+    Entity* b = bot(botIndex);
+    if (!b || !b->alive()) return false;
+    // Hard gate: only ids that this client can map to an animation (see emote_resolver).
+    if (!isVerifiedEmote(emoteId)) return false;
+    aiEvent(AiEmote, b, nullptr, 0, emoteId);
+    emit(SimEvent::Emote, b->guid, 0, emoteId, 0);
+    (void)nowMs;
+    return true;
 }
 
 // ---------------------------------------------------------------- bots helpers used by the director
 void World::tickBot(Entity& e, uint32_t nowMs) {
     if (!botsEnabled_ || !e.bot) return;
+    HumanMovementController::tick(*this, e, nowMs);
     if (e.recoveringUntilMs && nowMs < e.recoveringUntilMs) {
-        // Retreat: walk away from the fight while the recovery timer runs.
-        if (player_) {
-            const float dx = e.x - player_->x, dy = e.y - player_->y;
-            const float d = std::sqrt(dx * dx + dy * dy);
-            if (d < 14.0f) moveToward(e, e.x + (d > 0.1f ? dx / d : 1.0f) * 2.0f, e.y + (d > 0.1f ? dy / d : 0.0f) * 2.0f, nowMs, 0.0f);
-        }
+        // Retreat: fall back toward the player, away from the fight, while the recovery runs.
+        HumanMovementController::apply(*this, e, MovementState::Retreat, 0, nowMs);
         return;
     }
     if (e.nextDecisionMs > nowMs) return;
@@ -1126,6 +1186,7 @@ void World::setPartyCommand(int botIndex, uint8_t mode, uint32_t nowMs) {
     else b->recoveringUntilMs = 0;
     if (mode == 2 || mode == 3) { b->victim = 0; b->target = 0; }
     emit(SimEvent::Message, b->guid, 0, 0, mode);
+    aiEvent(AiCommand, player_, b, mode);
 }
 
 void World::setAllPartyCommands(uint8_t mode, uint32_t nowMs) {
@@ -1162,6 +1223,7 @@ bool World::acceptQuest(uint32_t questId, uint32_t nowMs) {    if (!data_) retur
     e.id = questId;
     questLog_.push_back(e);
     emit(SimEvent::QuestProgress, player_ ? player_->guid : 0, questId, 0, 0);
+    aiEvent(AiQuestAccepted, player_, nullptr, 0, questId);
     (void)nowMs;
     return true;
 }
@@ -1207,6 +1269,7 @@ bool World::turnInQuest(uint32_t questId, uint32_t nowMs) {
     for (int i = 0; i < 3; ++i)
         if (q->rewardItems[(size_t)i]) addItemToPlayer(q->rewardItems[(size_t)i], q->rewardCounts[(size_t)i] ? q->rewardCounts[(size_t)i] : 1, nowMs);
     emit(SimEvent::QuestComplete, player_->guid, questId, 0, 1);
+    aiEvent(AiQuestCompleted, player_, nullptr, 0, questId);
     return true;
 }
 

@@ -76,6 +76,8 @@ void World::say(int botIndex, const char* text) {
     chatCd_[botIndex] = now_ ? now_ : 1;
     lastChatMs_[botIndex] = now_ ? now_ : 1;
     std::strncpy(lastChatText_[botIndex], text, sizeof(lastChatText_[botIndex]) - 1);
+    aiEvents_.setTime(now_);
+    aiEvents_.publish(AiCompanionSpoke, bots_[botIndex]->guid, 0, 0, 0, text);
     emitText(SimEvent::Chat, bots_[botIndex]->guid, text);
 }
 

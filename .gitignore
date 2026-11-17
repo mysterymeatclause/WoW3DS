@@ -20,3 +20,11 @@ proto3ds/extern/OpenDSP/
 # P7.2 sidecar memory created next to test saves
 /*.w3d.mem
 README.md
+
+# Companion AI 2.0 sidecars created next to PC test saves
+/*.w3d.aimem
+/*.w3d.rel
+/*.w3d.rel.bak
+/*.w3d.per
+/*.w3d.per.bak
+/*.w3d.mem.corrupt

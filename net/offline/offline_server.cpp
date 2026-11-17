@@ -29,6 +29,7 @@ enum : uint16_t {
     CMSG_CREATURE_QUERY = 0x060, SMSG_CREATURE_QUERY_RESPONSE = 0x061,
     SMSG_GROUP_LIST = 0x07D, SMSG_PARTY_MEMBER_STATS = 0x07E,
     CMSG_MESSAGECHAT = 0x095, SMSG_MESSAGECHAT = 0x096,
+    SMSG_EMOTE = 0x103,
     SMSG_UPDATE_OBJECT = 0x0A9,
     SMSG_ACTION_BUTTONS = 0x129, SMSG_INITIAL_SPELLS = 0x12A,
     CMSG_CAST_SPELL = 0x12E, CMSG_CANCEL_CAST = 0x12F, SMSG_CAST_FAILED = 0x130,
@@ -205,7 +206,15 @@ uint8_t fillClassSpells(const WorldData* data, uint8_t cls, std::array<uint32_t,
 }  // namespace
 
 // ---------------------------------------------------------------- setup
+OfflineSession::~OfflineSession() {
+    // Never leave a dangling process-wide policy pointer or an open memory archive behind.
+    if (tacticalPolicy() == &tactical_) setTacticalPolicy(nullptr);
+    if (ai_.active()) ai_.end(world_);
+}
+
 void OfflineSession::setup(const WorldData* data, const char* savePath, const char* profileKey) {
+    // A profile switch must never leave the previous world's AI or save path open.
+    if (inWorld_) leaveWorld();
     data_ = data;
     savePath_ = savePath ? savePath : "";
     profileKey_ = profileKey && *profileKey ? profileKey : "vanilla";
@@ -462,6 +471,14 @@ bool OfflineSession::enterWorld(uint64_t guid, uint32_t nowMs, float pos[3], flo
         }
         fclose(f);
     }
+    // The AI lifecycle starts with the world: personality/relationship/memory sidecars are tied
+    // to this save path and this profile key, and every GRU hidden state starts at zero.
+    ai_.setTactical(tacticalLoaded_ ? &tactical_ : nullptr);
+    {
+        std::string aiErr;
+        ai_.begin(world_, savePath_.c_str(), profileKey_.c_str(), nowMs, &aiErr);
+        if (!aiErr.empty()) lastError_ = aiErr;
+    }
     loginPackets(nowMs);
     return true;
 }
@@ -503,6 +520,7 @@ bool OfflineSession::save(std::string* errOut) {
 
 void OfflineSession::leaveWorld() {
     if (!inWorld_) return;
+    ai_.end(world_);
     save();
     const std::string memPath = savePath_ + ".mem";
     FILE* f = fopen(memPath.c_str(), "wb");
@@ -513,6 +531,14 @@ void OfflineSession::leaveWorld() {
     }
     inWorld_ = false;
     world_.clearEvents();
+    setTacticalPolicy(nullptr);   // keep the loaded model, but no decisions outside the world
+}
+
+bool OfflineSession::loadTacticalModel(const char* path) {
+    tacticalLoaded_ = path && tactical_.load(path);
+    setTacticalPolicy(tacticalLoaded_ ? &tactical_ : nullptr);
+    if (tacticalLoaded_) tactical_.resetStates();
+    return tacticalLoaded_;
 }
 
 // ---------------------------------------------------------------- packet plumbing
@@ -1560,6 +1586,8 @@ void OfflineSession::handleChat(const Bytes& data, uint32_t nowMs) {
     if (type == 1) {   // party
         const auto t0 = std::chrono::steady_clock::now();
         world_.handlePartyChat(text, nowMs);
+        // Archive the player turn and the companion reply before the next frame.
+        ai_.pump(world_, nowMs);
         stats.lastChatMs = (float)std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         sendChat(0x01, playerGuid_, text);
     } else if (type == 0) {   // say (local echo: there are no other players)
@@ -1887,6 +1915,16 @@ void OfflineSession::dispatchEvents(uint32_t nowMs) {
             case SimEvent::Chat:
                 if (e.text[0]) sendChat(0x01, e.a, std::string((const char*)e.text));
                 break;
+            case SimEvent::Emote: {
+                // u32 Emotes.dbc id, u64 guid. The client maps the id to an animation and ignores
+                // unknown ids, but World::sendEmote already enforces the verified whitelist.
+                if (!e.a || !e.spell) break;
+                Writer w;
+                w.u32(e.spell);
+                w.u64(e.a);
+                send(SMSG_EMOTE, w.b);
+                break;
+            }
             case SimEvent::PowerChanged:
                 if (a && a->self) sendSelfFields();
                 break;
@@ -2091,6 +2129,7 @@ void OfflineSession::update(uint32_t nowMs) {
     world_.setData(data_);
     world_.step(nowMs);    ++stats.steps;
     dispatchEvents(nowMs);
+    ai_.update(world_, nowMs);
     sendCombatStates();
     sendMovementToClient(nowMs);
     if (nowMs - lastPartyStats_ >= 1000) {
