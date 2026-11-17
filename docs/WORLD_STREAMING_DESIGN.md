@@ -1,6 +1,7 @@
 # Streaming world architecture (offline WoW3DS)
 
-Status: design accepted for implementation. It extends the offline `.w3do` world format without
+Status: implemented in the isolated `world-streaming` worktree/branch (commits `04c580f`..`d3844f5`).
+Cross-map `.w3dp` switching remains a separate step. It extends the offline `.w3do` world format without
 changing `.w3dp` assets, `OfflineSession` packet flow, PartyBots, W3NN/GRU or the save profile.
 
 ## 1. Goals and non-goals
