@@ -18,8 +18,8 @@ All v3 packs are built from the pinned SQL sources with `--region-tiles 2`
 | Vanilla Elwynn tile | 31,613 B | 22,141 B | 64 B | 1 | 288 | 1 | 100 |
 | v3 sample | 4,808 B | small | small | 1 | 11 | 1 | 0 |
 
-The global catalogs dominate the file, not the spawn blocks. A full map-0 pack is 7-13 MB; the
-whole world remains on the SD card and is never read whole.
+The global catalogs dominate the file, not the spawn blocks. A full pack is 8.6 MB (Vanilla) /
+14.8 MB (Turtle); the whole world remains on the SD card and is never read whole.
 
 ## Runtime footprint
 

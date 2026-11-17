@@ -97,6 +97,11 @@ pack fails before character selection and never falls back to the Vanilla sample
 | `QUES` | 2 048 quests |
 | `BOTS` | exactly 4 |
 
+For v3 packs the whole-world caps are not used for spawns: `SPWN` is a region container and each
+region block has its own count. The global catalog bounds are 65,536 creatures/quests/loot tables,
+131,072 items and 4,096 loot entries per table; the 16,384 row above is the legacy v2 whole-list
+guard. These bounds are still checked by the loader.
+
 ---
 
 ## 2. Sections
