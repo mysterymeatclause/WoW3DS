@@ -1454,6 +1454,19 @@ void GameUi::doAction(w3n::GameSession& g, const Input& in, Act act, int arg, Ou
         case Act::TalentLearn: if (talentSel_ > 0) g.learnTalent((uint32_t)talentSel_, now); break;
         // ---- social (UI stage 6)
         case Act::SocialPick: socialSel_ = arg; break;
+        case Act::CompanionCmd: {
+            if (g.offline() && socialSel_ >= 0 && socialSel_ < (int)g.party.members.size()) {
+                const std::string name = g.party.members[(size_t)socialSel_].name;
+                const char* sub[5] = {"stats", "gear", "bag", "auto", "role"};
+                if (arg < 0 || arg > 4) break;
+                std::string line = std::string("/p ") + sub[arg] + " " + name;
+                if (arg == 3) line += " toggle";
+                if (arg == 4) line += " next";
+                g.sendTyped(line, now);
+                hint(tr("Companion: reply in the Chat tab", "Спутник: ответ во вкладке Чат"), now);
+            }
+            break;
+        }
         case Act::FriendAdd: case Act::IgnoreAdd: case Act::GroupInvite: {
             const char* h = act == Act::FriendAdd ? tr("Friend's name", "Имя друга") : act == Act::IgnoreAdd ? tr("Name to ignore", "Кого игнорировать")
                                                                                      : tr("Invite whom?", "Кого пригласить?");

@@ -11,6 +11,7 @@ set -e
 N=$(cd "$(dirname "$0")/.." && pwd)
 ROOT=$(cd "$N/.." && pwd)
 OUT=${OUT:-$ROOT/build/offline}
+cd "$ROOT"
 CXX=${CXX:-g++}
 PY=${PYTHON:-python3}
 command -v "$PY" >/dev/null 2>&1 || PY=python
@@ -37,7 +38,8 @@ $N/game.cpp $N/game_social.cpp $N/game_spells.cpp $N/game_items.cpp $N/game_life
 $N/factions.cpp $N/game_factions.cpp $N/game_vendor.cpp $N/game_quests.cpp $N/game_group.cpp $N/game_pet.cpp \
 $N/game_friends.cpp $N/game_services.cpp $N/game_mail.cpp $N/game_auction.cpp $N/game_trade.cpp $N/game_water.cpp \
 $N/tables.cpp $N/offline/offline_data.cpp $N/offline/offline_world.cpp $N/offline/offline_bots.cpp \
-$N/offline/offline_nn.cpp $N/offline/offline_save.cpp $N/offline/offline_server.cpp"
+$N/offline/offline_nn.cpp $N/offline/offline_save.cpp $N/offline/offline_server.cpp \
+$N/offline/offline_items.cpp $N/offline/offline_commands.cpp $N/offline/party_lang.cpp $N/offline/party_brain.cpp"
 
 echo "== building the offline test and tools"
 $CXX -std=c++20 -O1 -g -Wall -Wextra -I "$N" "$N/tests/offline_test.cpp" $SRC -o "$OUT/offline_test$EXE" $LIBS
@@ -48,6 +50,14 @@ echo "== exporting the sample world pack"
 "$PY" "$ROOT/tools/offline_data/export_offline_data.py" --verify "$OUT/offline_sample.w3do"
 "$PY" "$ROOT/tools/offline_data/export_offline_data.py" --sample "$OUT/offline_sample_c.w3do" --compress
 "$PY" "$ROOT/tools/offline_data/export_offline_data.py" --verify "$OUT/offline_sample_c.w3do"
+
+echo "== P7.2 language package"
+if [ -f "$ROOT/tools/party_lang/party_en.w3lang" ]; then
+    cp "$ROOT/tools/party_lang/party_en.w3lang" "$OUT/party_en.w3lang"
+else
+    echo "missing tools/party_lang/party_en.w3lang (train + export first)" >&2
+    exit 1
+fi
 
 echo "== data check and M3 fight"
 "$OUT/w3doffline$EXE" --check "$OUT/offline_sample.w3do"
@@ -73,7 +83,7 @@ sys.exit(1 if bad else 0)
 PY
 
 echo "== end-to-end offline session with the trained model"
-"$OUT/offline_test$EXE" "$OUT/party.w3nn" "$OUT/offline_sample.w3do"
+"$OUT/offline_test$EXE" "$OUT/party.w3nn" "$OUT/offline_sample.w3do" "$OUT/party_en.w3lang"
 
 echo "== benchmark (held-out encounters)"
 "$OUT/w3doffline$EXE" --bench "$OUT/party.w3nn" 20 "$OUT/offline_sample.w3do"

@@ -81,6 +81,9 @@ void World::reset(uint32_t nowMs, uint32_t seed, const CharacterProfile& player,
     rng_.seed(seed_);
     now_ = lastStepMs_ = nowMs;
     tick_ = 0;
+    for (ItemInstance& it : items_) it = ItemInstance();
+    itemCount_ = 0;
+    nextItemId_ = 1;
 
     profiles_[0] = player;
     profiles_[0].isBot = false;
@@ -459,6 +462,7 @@ bool World::startAttack(Entity& actor, uint64_t targetGuid, uint32_t nowMs) {
         if (t->objType == 3) t->aiState = 1;
     }
     emit(SimEvent::AttackStarted, actor.guid, t->guid, 0, 0);
+    if (actor.bot && actor.botIndex == 0) sayPhrase(0, ChatThreat);
     return true;
 }
 
@@ -668,9 +672,12 @@ void World::applyDamage(Entity& src, Entity& dst, int32_t amount, uint32_t spell
     if (!dst.alive() || amount <= 0) return;
     int32_t dmg = amount;
     if (dst.armor > 0 && school == 0) dmg = dmg - dmg * (int32_t)dst.armor / (int32_t)(dst.armor + 400);
+    if (spell == 0 && dst.blockPct > 0 && (int32_t)rng_.below(100) < (int32_t)dst.blockPct)
+        dmg = std::max<int32_t>(1, dmg - (int32_t)dst.blockValue);
     if (dmg < 1) dmg = 1;
     dst.hp -= dmg;
     dst.lastDamageMs = nowMs;
+    if (src.objType == 3 && dst.objType != 3) dst.lastAttacker = src.guid;
     dst.incomingDamage = std::min<int32_t>(dst.incomingDamage + dmg, 100000);
     if (dst.powerType == 1 && dst.alive())   // rage from being hit
         dst.power = std::min<int32_t>(dst.power + 5, (int32_t)dst.maxPower);
@@ -714,7 +721,7 @@ void World::resolveSwing(Entity& a, Entity& b, uint32_t nowMs) {
         return;
     }
     int32_t dmg = rng_.range((int32_t)a.dmgMin, (int32_t)a.dmgMax);
-    const bool crit = (int32_t)rng_.below(100) < kCritChancePct;
+    const bool crit = (int32_t)rng_.below(100) < (int32_t)a.critPct;
     if (crit) dmg *= 2;
     applyDamage(a, b, dmg, 0, 0, nowMs);
     if (a.powerType == 1 && a.alive())   // rage from landing a swing
@@ -770,12 +777,19 @@ void World::onDeath(Entity& e, Entity& killer, uint32_t nowMs) {
         }
         e.respawnAtMs = nowMs + (spawn ? spawn->respawnMs : 30000u);
         if (e.respawnAtMs < nowMs + 5000) e.respawnAtMs = nowMs + 5000;
-        emit(SimEvent::LootReady, e.guid, killer.guid, 0, (int32_t)e.lootCount);
+        // P6-D: smart/autonomous modes distribute eligible drops now; manual mode leaves everything
+        // for the player's loot window. Claimed slots disappear from the window.
+        if (loot_.mode != 0) distributeLoot(e, nowMs);
+        int left = 0;
+        for (int i = 0; i < e.lootCount; ++i) left += e.loot[(size_t)i].taken ? 0 : 1;
+        emit(SimEvent::LootReady, e.guid, killer.guid, 0, left);
     } else if (e.bot) {
         e.recoveringUntilMs = nowMs + 10000;
         e.respawnAtMs = nowMs + 10000;
+        if (e.botIndex >= 0) sayPhrase(e.botIndex, ChatBotDied);
     } else if (e.self) {
         e.respawnAtMs = 0;   // the player releases the spirit / reclaims the corpse
+        if (alivePartyMembers() == 0) sayPhrase(1, ChatWipe);
     }
 }
 
@@ -790,6 +804,7 @@ void World::respawn(Entity& e, uint32_t nowMs) {
     e.castSpell = 0;
     e.nextSwingMs = 0;
     e.respawnAtMs = 0;
+    e.lastAttacker = 0;
     e.lootCount = 0;
     e.lootMoney = 0;
     e.looted = false;
@@ -818,15 +833,24 @@ void World::rollLoot(Entity& e) {
     else e.lootMoney = lt->moneyMin;
     for (const LootItem& li : lt->items) {
         if (e.lootCount >= kMaxLoot) break;
-        if ((uint32_t)rng_.below(10000) >= li.chance) continue;
-        LootSlotState& s = e.loot[e.lootCount++];
+        uint32_t chance = li.chance;
+        // P6-C: the rate applies only to ordinary equipment drops. Quest items, materials,
+        // consumables, guaranteed entries (10000) and scripted loot keep their original chance,
+        // and a successful roll still yields exactly one item.
+        if (li.category == 0 && chance > 0 && chance < 10000) {
+            chance = (uint32_t)std::min<uint32_t>(10000, (uint32_t)((uint64_t)chance * loot_.equipmentRatePct / 100u));
+        }
+        if ((uint32_t)rng_.below(10000) >= chance) continue;
+        LootSlotState& s = e.loot[e.lootCount];
+        s = LootSlotState();
         s.item = li.item;
         s.count = (uint16_t)rng_.range(li.minCount, li.maxCount);
-        s.taken = false;
-    }
-    if (e.lootMoney && e.lootCount < kMaxLoot) {
-        // Money is shown as the first slot in the vanilla loot window; the server layer encodes it
-        // separately (SMSG_LOOT_RESPONSE money field), so nothing is stored here.
+        s.category = li.category;
+        if (const ItemTemplate* it = data_->item(li.item)) {
+            s.quality = (uint8_t)std::min<uint32_t>(it->quality, 5);
+            s.protectedItem = it->quality >= 3;   // rare/epic: player control by default
+        }
+        ++e.lootCount;
     }
 }
 
@@ -844,15 +868,7 @@ bool World::openLoot(Entity& corpse, uint32_t nowMs, std::string* why) {
 }
 
 bool World::takeLoot(Entity& corpse, int slot, uint32_t nowMs) {
-    if (slot < 0 || slot >= corpse.lootCount) return false;
-    LootSlotState& s = corpse.loot[(size_t)slot];
-    if (s.taken) return false;
-    s.taken = true;
-    addItemToPlayer(s.item, s.count, nowMs);
-    bool left = false;
-    for (int i = 0; i < corpse.lootCount; ++i) left = left || !corpse.loot[(size_t)i].taken;
-    if (!left && !corpse.lootMoney) corpse.looted = true;
-    return true;
+    return claimLoot(corpse, slot, 0, nowMs);
 }
 
 uint32_t World::takeLootMoney(Entity& corpse, uint32_t nowMs) {
@@ -863,32 +879,6 @@ uint32_t World::takeLootMoney(Entity& corpse, uint32_t nowMs) {
     for (int i = 0; i < corpse.lootCount; ++i) left = left || !corpse.loot[(size_t)i].taken;
     if (!left) corpse.looted = true;
     return m;
-}
-
-void World::addItemToPlayer(uint32_t entry, uint16_t count, uint32_t nowMs) {
-    if (!entry || !count || !player_) return;
-    CharacterProfile& p = profiles_[0];
-    const ItemTemplate* it = data_ ? data_->item(entry) : nullptr;
-    const uint32_t stackMax = it ? std::max<uint32_t>(1u, it->maxStack) : 1u;
-    uint16_t left = count;
-    // stack into existing bag items first
-    for (uint8_t i = 0; i < p.bagCount && left; ++i) {
-        if (p.bag[i].entry != entry || p.bag[i].count >= stackMax) continue;
-        const uint16_t add = (uint16_t)std::min<uint32_t>(left, stackMax - p.bag[i].count);
-        p.bag[i].count = (uint16_t)(p.bag[i].count + add);
-        left = (uint16_t)(left - add);
-        emit(SimEvent::ItemGained, player_->guid, entry, 0, add);
-    }
-    while (left && p.bagCount < 20) {
-        BagItem& b = p.bag[p.bagCount];
-        b.entry = entry;
-        b.slot = p.bagCount;
-        b.count = (uint16_t)std::min<uint32_t>(left, stackMax);
-        left = (uint16_t)(left - b.count);
-        ++p.bagCount;
-        emit(SimEvent::ItemGained, player_->guid, entry, 0, b.count);
-    }
-    (void)nowMs;
 }
 
 void World::addMoneyToPlayer(uint32_t copper, uint32_t nowMs) {
@@ -904,20 +894,26 @@ void World::addXp(Entity& e, uint32_t xp, uint32_t nowMs) {
     if (!xp) return;
     e.levelXp += xp;
     emit(SimEvent::XpGain, e.guid, 0, 0, (int32_t)xp);
+    bool leveled = false;
     while (e.nextLevelXp && e.levelXp >= e.nextLevelXp && e.level < 60) {
         e.levelXp -= e.nextLevelXp;
         ++e.level;
         e.nextLevelXp = xpForNextLevel(e.level);
-        e.maxHp += 20;
-        e.hp = (int32_t)e.maxHp;
-        e.maxPower += 15;
-        e.power = (int32_t)e.maxPower;
+        profiles_[0].baseMaxHp += 20;
+        profiles_[0].baseMaxPower += 15;
+        leveled = true;
         emit(SimEvent::LevelUp, e.guid, 0, 0, e.level);
     }
     CharacterProfile& p = profiles_[0];
     p.level = e.level;
     p.xp = e.levelXp;
     p.nextXp = e.nextLevelXp;
+    if (leveled) {
+        recalcStats(0);
+        e.hp = (int32_t)e.maxHp;
+        e.power = (int32_t)e.maxPower;
+        syncCompanionLevels(nowMs);   // companions always share the player's level
+    }
     p.maxHp = e.maxHp;
     p.maxPower = e.maxPower;
     p.hp = e.hp;
@@ -1103,10 +1099,12 @@ void World::tickBot(Entity& e, uint32_t nowMs) {
     if (e.nextDecisionMs > nowMs) return;
     e.nextDecisionMs = nowMs + 200;
     botThink(*this, e, nowMs);
+    if (e.botRole == (uint8_t)Role::Healer && e.powerType == 0 && e.maxPower && e.power * 100 < (int)e.maxPower * 20)
+        sayPhrase(1, ChatLowMana);
     // Rejoin if the party has been left far behind: run faster first, teleport only when it is really lost.
     if (player_) {
         const float d = dist2d(e.x, e.y, player_->x, player_->y);
-        e.speed = (d > 28.0f && !e.victim) ? 9.5f : 7.0f;
+        e.speed = (d > 28.0f && !e.victim) ? 8.0f : 7.0f;
         if (d > 90.0f) {
             e.x = player_->x + 2.0f;
             e.y = player_->y + 2.0f;
@@ -1132,23 +1130,6 @@ void World::setPartyCommand(int botIndex, uint8_t mode, uint32_t nowMs) {
 
 void World::setAllPartyCommands(uint8_t mode, uint32_t nowMs) {
     for (int i = 0; i < kMaxParty; ++i) setPartyCommand(i, mode, nowMs);
-}
-
-void World::handlePartyChat(const std::string& text, uint32_t nowMs) {
-    std::string t;
-    for (char c : text) t += (char)((c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c);
-    // Commands may be prefixed with '!' or '@' so they never collide with normal party chat.
-    size_t at = 0;
-    while (at < t.size() && (t[at] == '!' || t[at] == '@' || t[at] == ' ')) ++at;
-    t = t.substr(at);
-    if (t == "follow" || t == "follow me") setAllPartyCommands(0, nowMs);
-    else if (t == "assist" || t == "attack") setAllPartyCommands(1, nowMs);
-    else if (t == "stay" || t == "hold") setAllPartyCommands(2, nowMs);
-    else if (t == "retreat" || t == "fall back") setAllPartyCommands(3, nowMs);
-    else if (t == "tank pull") { if (bot(0)) setPartyCommand(0, 1, nowMs); }
-    else if (t == "heal me") { if (bot(1)) setPartyCommand(1, 1, nowMs); }
-    else if (t.rfind("moon", 0) == 0) emitText(SimEvent::Message, player_ ? player_->guid : 0, "The party acknowledges with a moon.");
-    else emitText(SimEvent::Message, player_ ? player_->guid : 0, "Party commands: follow, assist, stay, retreat.");
 }
 
 // ---------------------------------------------------------------- resurrection
@@ -1183,6 +1164,16 @@ bool World::acceptQuest(uint32_t questId, uint32_t nowMs) {    if (!data_) retur
     emit(SimEvent::QuestProgress, player_ ? player_->guid : 0, questId, 0, 0);
     (void)nowMs;
     return true;
+}
+
+bool World::abandonQuest(uint32_t questId) {
+    for (size_t i = 0; i < questLog_.size(); ++i)
+        if (questLog_[i].id == questId) {
+            questLog_.erase(questLog_.begin() + (long)i);
+            emit(SimEvent::QuestProgress, player_ ? player_->guid : 0, questId, 0, -1);
+            return true;
+        }
+    return false;
 }
 
 int World::questKillProgress(uint32_t questId) const {

@@ -1514,6 +1514,22 @@ void GameUi::drawSocial(w3n::GameSession& g, const Input& in) {
             region(2, y, kTouchW - 4, rowH - 2, Act::SocialPick, (int)i);
         }
         int x = 2;
+        if (g.offline()) {
+            // P6-E: the four companions are the party. The buttons post the same /p commands a
+            // keyboard would; the server answers in the Chat tab.
+            if (socialSel_ >= 0 && socialSel_ < (int)g.party.members.size()) {
+                struct CB { const char* en; const char* ru; int arg, w; };
+                const CB bs[5] = {{"Stats", "Хар.", 0, 50}, {"Gear", "Снаряж.", 1, 60}, {"Bag", "Сумка", 2, 52},
+                                  {"Auto", "Авто", 3, 48}, {"Role", "Роль", 4, 48}};
+                for (const CB& c : bs) {
+                    btn(x, by, c.w, 22, tr(c.en, c.ru), Act::CompanionCmd, c.arg, Style::Normal, Font::Small);
+                    x += c.w + 2;
+                }
+            } else {
+                list_.text(8, by + 4, tr("Select a companion above.", "Выберите спутника выше."), kGrey, false, Font::Small);
+            }
+            return;
+        }
         btn(x, by, 84, 22, tr("Invite", "Пригласить"), Act::GroupInvite, 0, Style::Normal, Font::Small); x += 86;
         if (g.party.inGroup) { btn(x, by, 70, 22, tr("Leave", "Выйти"), Act::GroupLeave, 0, Style::Danger, Font::Small); x += 72; }
         if (socialSel_ >= 0 && socialSel_ < (int)g.party.members.size()) {

@@ -1,7 +1,8 @@
 # Offline world data format (`.w3do`)
 
-Version 1 — little-endian. Written by `tools/offline_data/export_offline_data.py`, read by
-`net/offline/offline_data.cpp`. The runtime refuses any other version, any out-of-range count and any
+Version 2 - little-endian. Written by `tools/offline_data/export_offline_data.py`, read by
+`net/offline/offline_data.cpp`. The runtime reads versions 1 and 2 (v1 packs get P6 defaults);
+it refuses any other version, any out-of-range count and any
 section that points outside the file.
 
 This pack holds **immutable, server-authoritative** data only. Progressive state (levels, health,
@@ -15,7 +16,7 @@ the save's world seed.
 ```
 offset  size  field
 0       4     magic  "W3DO"
-4       2     u16    version (1)
+4       2     u16    version (2; 1 still readable)
 6       2     u16    flags (0; reserved)
 8       4     u32    sectionCount (1..64)
 12      16*n  table  per section:
@@ -118,7 +119,11 @@ per table:
     u32 item                  must exist in ITEM
     u16 chance                0..10000 (10000 = always)
     u16 minCount, maxCount
+    u8  category              v2: 0 equipment, 1 quest, 2 material, 3 consumable, 4 guaranteed
 ```
+
+Version 1 packs stop after `maxCount`; the loader then uses category 0. The rate multiplier only
+touches category 0 with `0 < chance < 10000` (see `OFFLINE_LOOT_RULES.md`).
 
 ### `ITEM` — item templates (loot, equipment, quest rewards)
 
@@ -138,7 +143,19 @@ per item:
   u32 delayMs                 weapon speed (0 for non-weapons)
   f32 dmgMin, dmgMax
   u32 class, subclass         2 = weapon; subclass 7 = one-handed sword, etc.
+  # v2 only:
+  u32 requiredClassMask        bit 0 = warrior … bit 10 = druid; 0 = any
+  u32 requiredSkill, requiredSkillRank
+  u32 unique                   max simultaneously equipped copies (0 = unlimited)
+  u32 bindType                 0 none, 1 on pickup, 2 on equip
+  u32 block                    shield block value
+  i32 stats[5]                 strength, agility, stamina, intellect, spirit
+  i32 spellPower
+  i32 critPct
 ```
+
+Version 1 item records end after `class, subclass`; the loader fills the v2 fields with defaults
+(no restrictions, zero stats). The exporter writes v2.
 
 ### `SPEL` — the supported spell subset
 

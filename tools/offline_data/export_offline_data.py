@@ -35,7 +35,7 @@ import sys
 import zlib
 
 MAGIC = b"W3DO"
-VERSION = 1
+VERSION = 2
 TAGS = ("INFO", "CREA", "SPWN", "LOOT", "ITEM", "SPEL", "QUES", "BOTS", "HOST")
 
 
@@ -123,7 +123,8 @@ def build_sample():
         (299, "Young Wolf", "", 903, 1, 1, 32, 40, 0, 45, 2, 4, 2000, 0, 0, 0, 1, 0, 1.0, 7.0, 12.0, 1.5, 0.5, 1, []),
         (6, "Kobold Vermin", "", 41, 1, 1, 32, 55, 0, 50, 2, 5, 1900, 0, 200, 0, 7, 0, 1.0, 7.0, 12.0, 1.5, 0.5, 2, [133]),
         (73, "Defias Thug", "", 377, 2, 2, 14, 60, 0, 60, 3, 6, 2100, 0, 0, 0, 7, 0, 1.0, 7.0, 12.0, 1.5, 0.5, 3, []),
-        (197, "Marshal McBride", "Northshire Guard", 1297, 30, 30, 12, 500, 0, 0, 8, 12, 2000, 0, 0, 0, 7, 3, 1.0, 7.0, 0.0, 1.5, 0.5, 0, []),
+        (197, "Marshal McBride", "Northshire Guard", 1297, 30, 30, 12, 500, 0, 0, 8, 12, 2000, 0, 0, 0, 7, 2, 1.0, 7.0, 0.0, 1.5, 0.5, 0, []),
+        (198, "Abbey Quartermaster", "Northshire Provisioner", 1299, 30, 30, 12, 500, 0, 0, 8, 12, 2000, 0, 0, 0, 7, 4, 1.0, 7.0, 0.0, 1.5, 0.5, 0, []),
     ]
     c = Bin()
     c.u32(len(creatures))
@@ -139,7 +140,7 @@ def build_sample():
 
     spawns = [(299, 9, 4, 0, 1.0), (299, 15, -3, 0, 2.0), (299, 21, 6, 0, 4.0), (299, 6, -9, 0, 0.5),
               (6, -10, 8, 0, 3.0), (6, -18, 2, 0, 5.0), (6, 2, -14, 0, 2.5),
-              (73, 26, -8, 0, 3.5), (73, 31, -2, 0, 4.5), (197, 3, -2, 0, 1.5)]
+              (73, 26, -8, 0, 3.5), (73, 31, -2, 0, 4.5), (197, 3, -2, 0, 1.5),(198, 5, -6, 0, 1.9)]
     sp = Bin()
     sp.u32(len(spawns))
     for entry, dx, dy, dz, o in spawns:
@@ -148,29 +149,55 @@ def build_sample():
         sp.u32(30000); sp.u8(0)
     sec["SPWN"] = sp.b
 
-    loot = [(1, 5, 23, [(750, 6000, 1, 2), (2589, 3000, 1, 2)]),
-            (2, 4, 18, [(2589, 4000, 1, 1)]),
-            (3, 10, 35, [(2589, 5000, 1, 2), (25, 1500, 1, 1)])]
+    loot = [(1, 5, 23, [(750, 6000, 1, 2, 2), (2589, 3000, 1, 2, 2), (1001, 1200, 1, 1, 0), (1005, 800, 1, 1, 0)]),
+            (2, 4, 18, [(2589, 4000, 1, 1, 2), (1004, 1000, 1, 1, 0), (1002, 1000, 1, 1, 0), (1007, 2000, 1, 1, 2)]),
+            (3, 10, 35, [(2589, 5000, 1, 2, 2), (1005, 1200, 1, 1, 0), (1003, 600, 1, 1, 0), (25, 1500, 1, 1, 0)])]
     lt = Bin()
     lt.u32(len(loot))
-    for lid, lo, hi, items in loot:
-        lt.u32(lid); lt.u32(lo); lt.u32(hi); lt.u16(len(items))
-        for item, chance, mn, mx in items:
-            lt.u32(item); lt.u16(chance); lt.u16(mn); lt.u16(mx)
+    for lid, lo, hi, items_ in loot:
+        lt.u32(lid); lt.u32(lo); lt.u32(hi); lt.u16(len(items_))
+        for item, chance, mn, mx, cat in items_:
+            lt.u32(item); lt.u16(chance); lt.u16(mn); lt.u16(mx); lt.u8(cat)
     sec["LOOT"] = lt.b
 
+    # entry, name, display, quality, class, subclass, invType, reqLevel, armor, delay, dmgMin, dmgMax,
+    # stack, sell, classMask, block, str, agi, sta, int, spi, bind
     items = [
-        (25, "Worn Shortsword", "", 1542, 1, 21, 1, 0, 1, 4, 1, 0, 1900, 1.0, 3.0, 2, 7),
-        (38, "Recruit's Shirt", "", 9900, 1, 4, 1, 0, 1, 4, 1, 0, 0, 0.0, 0.0, 2, 0),
-        (2589, "Linen Cloth", "", 6803, 1, 0, 1, 0, 20, 52, 13, 0, 0, 0.0, 0.0, 2, 0),
-        (750, "Tough Wolf Meat", "", 6362, 1, 0, 1, 0, 10, 16, 4, 0, 0, 0.0, 0.0, 2, 0),
+        dict(entry=25, name="Worn Shortsword", disp=1542, q=1, cls=2, sub=7, inv=21, req=1, armor=0, delay=1900,
+             lo=1.0, hi=3.0, stack=1, sell=1, mask=0, block=0, st=(0, 0, 0, 0, 0), bind=0),
+        dict(entry=38, name="Recruit's Shirt", disp=9900, q=1, cls=4, sub=1, inv=4, req=1, armor=0, delay=0,
+             lo=0.0, hi=0.0, stack=1, sell=1, mask=0, block=0, st=(0, 0, 0, 0, 0), bind=0),
+        dict(entry=2589, name="Linen Cloth", disp=6803, q=1, cls=7, sub=0, inv=0, req=1, armor=0, delay=0,
+             lo=0.0, hi=0.0, stack=20, sell=13, mask=0, block=0, st=(0, 0, 0, 0, 0), bind=0),
+        dict(entry=750, name="Tough Wolf Meat", disp=6362, q=1, cls=7, sub=0, inv=0, req=1, armor=0, delay=0,
+             lo=0.0, hi=0.0, stack=10, sell=4, mask=0, block=0, st=(0, 0, 0, 0, 0), bind=0),
+        dict(entry=1001, name="Recruit's Leather Vest", disp=9901, q=2, cls=4, sub=2, inv=5, req=1, armor=20, delay=0,
+             lo=0.0, hi=0.0, stack=1, sell=40, mask=0x40D, block=0, st=(0, 0, 2, 0, 0), bind=2),
+        dict(entry=1002, name="Militia Shoulderpads", disp=9902, q=2, cls=4, sub=2, inv=3, req=1, armor=12, delay=0,
+             lo=0.0, hi=0.0, stack=1, sell=30, mask=0x40D, block=0, st=(0, 0, 1, 0, 0), bind=2),
+        dict(entry=1003, name="Abbey Defender's Shield", disp=9903, q=2, cls=4, sub=6, inv=14, req=1, armor=40, delay=0,
+             lo=0.0, hi=0.0, stack=1, sell=60, mask=0x01, block=5, st=(0, 0, 2, 0, 0), bind=2),
+        dict(entry=1004, name="Kobold Cloth Robe", disp=9904, q=2, cls=4, sub=1, inv=20, req=1, armor=10, delay=0,
+             lo=0.0, hi=0.0, stack=1, sell=35, mask=0x190, block=0, st=(0, 0, 0, 2, 1), bind=2),
+        dict(entry=1005, name="Defias Dagger", disp=9905, q=2, cls=2, sub=13, inv=13, req=1, armor=0, delay=1700,
+             lo=2.0, hi=5.0, stack=1, sell=45, mask=0x0D, block=0, st=(0, 1, 0, 0, 0), bind=2),
+        dict(entry=1006, name="Northshire Bracers", disp=9906, q=2, cls=4, sub=2, inv=9, req=1, armor=6, delay=0,
+             lo=0.0, hi=0.0, stack=1, sell=20, mask=0, block=0, st=(0, 0, 1, 0, 0), bind=2),
+        dict(entry=1007, name="Kobold Ear", disp=9907, q=1, cls=12, sub=0, inv=0, req=1, armor=0, delay=0,
+             lo=0.0, hi=0.0, stack=10, sell=2, mask=0, block=0, st=(0, 0, 0, 0, 0), bind=0),
+        dict(entry=1008, name="Militia Belt", disp=9908, q=2, cls=4, sub=2, inv=6, req=1, armor=8, delay=0,
+             lo=0.0, hi=0.0, stack=1, sell=25, mask=0, block=0, st=(0, 0, 1, 0, 0), bind=2),
     ]
     it = Bin()
     it.u32(len(items))
-    for (entry, nm, desc, disp, q, inv, ilvl, req, stack, buy, sell, armor, delay, dmin, dmax, cls, sub) in items:
-        it.u32(entry); it.s(nm); it.s(desc); it.u32(disp); it.u32(q); it.u32(inv); it.u32(ilvl); it.u32(req)
-        it.u32(stack); it.u32(buy); it.u32(sell); it.u32(armor); it.u32(delay); it.f32(dmin); it.f32(dmax)
-        it.u32(cls); it.u32(sub)
+    for d in items:
+        it.u32(d["entry"]); it.s(d["name"]); it.s(""); it.u32(d["disp"]); it.u32(d["q"]); it.u32(d["inv"])
+        it.u32(1); it.u32(d["req"]); it.u32(d["stack"]); it.u32(d["sell"] * 4); it.u32(d["sell"])
+        it.u32(d["armor"]); it.u32(d["delay"]); it.f32(d["lo"]); it.f32(d["hi"]); it.u32(d["cls"]); it.u32(d["sub"])
+        it.u32(d["mask"]); it.u32(0); it.u32(0); it.u32(0); it.u32(d["bind"]); it.u32(d["block"])
+        for v in d["st"]:
+            it.i32(v)
+        it.i32(0); it.i32(0)
     sec["ITEM"] = it.b
 
     # id, name, kind, school, castMs, cd, category, catCd, minR, maxR, powerType, cost,
@@ -228,8 +255,12 @@ def build_sample():
         for s in spl:
             b.u32(s)
         eq = [0] * 19
-        eq[3] = 38
-        eq[15] = 25
+        if role == 0:      # tank
+            eq[15] = 25; eq[4] = 1001; eq[16] = 1003
+        elif role in (1, 3):   # healer / caster
+            eq[4] = 1004
+        else:              # melee dps
+            eq[15] = 1005; eq[4] = 1001
         for e in eq:
             b.u32(e)
         b.f32(follow)
@@ -369,6 +400,13 @@ def build_from_sql(tables, map_id, bounds, report):
         inv = int(get(row, "InventoryType", "inventory_type", default=0) or 0)
         dmg_min = float(get(row, "dmg_min1", "dmg_min", default=0) or 0)
         dmg_max = float(get(row, "dmg_max1", "dmg_max", default=0) or 0)
+        stat_by_type = {}
+        for n in range(1, 11):
+            st = int(get(row, f"stat_type{n}", default=0) or 0)
+            sv = int(get(row, f"stat_value{n}", default=0) or 0)
+            if st:
+                stat_by_type[st] = stat_by_type.get(st, 0) + sv
+        item_cls = int(get(row, "class", "class_", default=2) or 2)
         item_rows.append(dict(
             entry=entry, name=str(get(row, "name", default=f"Item {entry}")),
             desc=str(get(row, "description", default="")),
@@ -382,9 +420,18 @@ def build_from_sql(tables, map_id, bounds, report):
             armor=int(get(row, "armor", default=0) or 0),
             delay=int(get(row, "delay", "Delay", default=0) or 0),
             dmg_min=dmg_min, dmg_max=dmg_max,
-            cls=int(get(row, "class", "class_", default=2) or 2),
-            sub=int(get(row, "subclass", "subclass_", default=0) or 0)))
+            cls=item_cls,
+            sub=int(get(row, "subclass", "subclass_", default=0) or 0),
+            mask=int(get(row, "AllowableClass", "allowable_class", default=0) or 0),
+            skill=int(get(row, "RequiredSkill", "required_skill", default=0) or 0),
+            skill_rank=int(get(row, "RequiredSkillRank", "required_skill_rank", default=0) or 0),
+            unique=int(get(row, "max_count", "unique", default=0) or 0),
+            bind=int(get(row, "bonding", "bind_type", default=0) or 0),
+            block=int(get(row, "block", default=0) or 0),
+            st=(stat_by_type.get(4, 0), stat_by_type.get(3, 0), stat_by_type.get(7, 0),
+                stat_by_type.get(5, 0), stat_by_type.get(6, 0))))
     known_items = {i["entry"] for i in item_rows}
+    item_class = {i["entry"]: i["cls"] for i in item_rows}
     it = Bin()
     it.u32(len(item_rows))
     for i in item_rows:
@@ -392,6 +439,11 @@ def build_from_sql(tables, map_id, bounds, report):
         it.u32(i["inv"]); it.u32(i["ilvl"]); it.u32(i["req"]); it.u32(max(1, i["stack"]))
         it.u32(i["buy"]); it.u32(i["sell"]); it.u32(i["armor"]); it.u32(i["delay"])
         it.f32(i["dmg_min"]); it.f32(i["dmg_max"]); it.u32(i["cls"]); it.u32(i["sub"])
+        it.u32(i["mask"]); it.u32(i["skill"]); it.u32(i["skill_rank"]); it.u32(i["unique"])
+        it.u32(i["bind"]); it.u32(i["block"])
+        for v in i["st"]:
+            it.i32(v)
+        it.i32(0); it.i32(0)
     sec["ITEM"] = it.b
 
     # ---- creature templates
@@ -479,13 +531,24 @@ def build_from_sql(tables, map_id, bounds, report):
         chance = float(get(row, "ChanceOrQuestChance", "chance", default=0) or 0)
         mn = int(get(row, "mincountOrRef", "mincount", default=1) or 1)
         mx = int(get(row, "maxcount", default=mn) or mn)
-        by_table.setdefault(entry, []).append((item, int(abs(chance) * 100), max(1, mn), max(1, mx)))
+        cls = item_class.get(item, 2)
+        if chance < 0:
+            cat = 1                      # quest drop
+        elif cls in (2, 4):
+            cat = 0                      # equipment (the only category the rate scales)
+        elif cls == 7:
+            cat = 2                      # trade goods / materials
+        elif cls in (0, 9):
+            cat = 3                      # consumable
+        else:
+            cat = 2
+        by_table.setdefault(entry, []).append((item, int(abs(chance) * 100), max(1, mn), max(1, mx), cat))
     lb = Bin()
     lb.u32(len(by_table))
     for lid, items_ in sorted(by_table.items()):
         lb.u32(lid); lb.u32(0); lb.u32(30); lb.u16(len(items_))
-        for (item, chance, mn, mx) in items_:
-            lb.u32(item); lb.u16(min(10000, chance)); lb.u16(mn); lb.u16(mx)
+        for (item, chance, mn, mx, cat) in items_:
+            lb.u32(item); lb.u16(min(10000, chance)); lb.u16(mn); lb.u16(mx); lb.u8(cat)
     sec["LOOT"] = lb.b
 
     # ---- quests (kill/collect objectives only)
@@ -554,7 +617,7 @@ def build_from_sql(tables, map_id, bounds, report):
 
 
 # --------------------------------------------------------------------------- validation
-def validate_sections(sec, report):
+def validate_sections(sec, report, version=2):
     """Independent referential-integrity pass over a written pack (the --verify mode)."""
     class Cur:
         def __init__(self, b):
@@ -628,6 +691,12 @@ def validate_sections(sec, report):
             for _ in range(2):
                 it.f32()
             it.u32(); it.u32()
+            if version >= 2:
+                for _ in range(6):
+                    it.u32()
+                for _ in range(5):
+                    it.i32()
+                it.i32(); it.i32()
             items.add(entry)
 
     if "LOOT" in sec:
@@ -640,6 +709,8 @@ def validate_sections(sec, report):
             for _ in range(c2):
                 item = lb.u32()
                 lb.u16(); lb.u16(); lb.u16()
+                if version >= 2:
+                    lb.u8()
                 if item not in items:
                     report["errors"].append(f"LOOT {lid}: unknown item {item}")
             loot_ids.add(lid)
@@ -720,7 +791,7 @@ def main():
         missing = [t for t in ("INFO", "CREA", "SPWN", "BOTS") if t not in sec]
         report["errors"] += [f"missing section {t}" for t in missing]
         if not missing:
-            validate_sections(sec, report)
+            validate_sections(sec, report, version)
         errs = write_report(args.verify + ".report.txt", report)
         print(f"verified {args.verify} (version {version}): {len(errs)} errors")
         return 1 if errs else 0
@@ -731,7 +802,7 @@ def main():
     report = {"errors": [], "warn": []}
     if args.sample:
         sec = build_sample()
-        report["counts"] = dict(creatures=4, spawns=10, items=4, spells=15, quests=1)
+        report["counts"] = dict(creatures=5, spawns=11, items=12, spells=15, quests=1)
     else:
         tables = load_sql_tables(args.sql)
         if not tables:
@@ -745,7 +816,7 @@ def main():
     version, back = read_pack(out)
     report["errors"] += [f"missing section {t}" for t in ("INFO", "CREA", "SPWN", "BOTS") if t not in back]
     if not report["errors"]:
-        validate_sections(back, report)
+        validate_sections(back, report, version)
     report_path = args.report or (out + ".report.txt")
     errs = write_report(report_path, report)
     print(f"wrote {out} ({os.path.getsize(out)} bytes); report: {report_path}; {len(errs)} errors, "

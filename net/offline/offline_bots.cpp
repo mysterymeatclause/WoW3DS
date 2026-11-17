@@ -107,10 +107,39 @@ bool healerUnderAttack(const World& w) {
 // Pick what this bot should be fighting. Never starts a voluntary fight while the player is out of
 // combat unless the creature has already engaged the party (the "avoid unintended pulls" rule).
 uint64_t chooseTarget(const World& w, const Entity& bot, uint32_t nowMs) {
-    (void)nowMs;
+    if (bot.behavior == 0) return 0;   // passive: never acquires a target (the tick stops attacks)
+    if (bot.focusGuid) {
+        const Entity* f = w.entity(bot.focusGuid);
+        if (f && f->alive() && w.hostileTowards(bot, *f)) return f->guid;
+    }
+    if (bot.holdDps && (bot.botRole == (uint8_t)Role::Dps || bot.botRole == (uint8_t)Role::Caster)) return 0;
     if (bot.victim) {
         const Entity* t = w.entity(bot.victim);
         if (t && t->alive()) return t->guid;
+    }
+    // P7.2 retaliation: anything that hits a companion or the player is a valid target, even when
+    // the party was following/staying and nobody has started a fight yet. Passive and hold-DPS were
+    // handled above, so an explicit command still wins.
+    constexpr uint32_t kRetaliateMs = 6000;
+    auto recentHit = [&](const Entity* p) {
+        return p && p->lastAttacker && p->lastDamageMs && nowMs >= p->lastDamageMs &&
+               nowMs - p->lastDamageMs < kRetaliateMs;
+    };
+    auto attackerOf = [&](const Entity* p) -> uint64_t {
+        if (!recentHit(p)) return 0;
+        const Entity* a = w.entity(p->lastAttacker);
+        if (a && a->alive() && w.hostileTowards(bot, *a)) return a->guid;
+        return 0;
+    };
+    if (uint64_t a = attackerOf(&bot)) return a;
+    if (const Entity* p = w.player()) if (uint64_t a = attackerOf(p)) return a;
+    for (int i = 0; i < kMaxParty; ++i)
+        if (const Entity* ally = w.bot(i)) if (uint64_t a = attackerOf(ally)) return a;
+    if (bot.behavior == 1) {
+        // Defensive: hold until the player or the tank is already fighting something.
+        const Entity* p = w.player();
+        const Entity* tank = tankOf(w);
+        if ((!p || !p->victim) && (!tank || !tank->victim)) return 0;
     }
     const bool assist = bot.tacticalMode == 1;
     if (!assist) return 0;
@@ -435,6 +464,18 @@ void executeAction(World& w, Entity& bot, TacticalAction action, uint32_t nowMs)
 
 void botThink(World& w, Entity& bot, uint32_t nowMs) {
     if (!bot.alive() || !w.data()) return;
+    if (bot.behavior == 0) {   // passive: stop fighting and stay with the group
+        if (bot.victim) w.stopAttack(bot, nowMs);
+        followSlot(w, bot, nowMs);
+        bot.lastAction = (uint8_t)TacticalAction::Hold;
+        return;
+    }
+    if (bot.holdDps && (bot.botRole == (uint8_t)Role::Dps || bot.botRole == (uint8_t)Role::Caster)) {
+        if (bot.victim) w.stopAttack(bot, nowMs);
+        followSlot(w, bot, nowMs);
+        bot.lastAction = (uint8_t)TacticalAction::Hold;
+        return;
+    }
     if (bot.tacticalMode == 0 || bot.tacticalMode == 2) {
         // Follow / stay: defend only when a creature has already engaged this bot.
         if (!bot.victim) {

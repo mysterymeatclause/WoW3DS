@@ -43,6 +43,7 @@ enum : uint16_t {
     PLAYER_XP = 716, PLAYER_NEXT_LEVEL_XP = 717, PLAYER_REST_STATE_EXPERIENCE = 1175, PLAYER_FIELD_COINAGE = 1176,
     PLAYER_SKILL_INFO_1_1 = 718,   // 128 slots x 3 fields: [id | step << 16] [value | max << 16] [temporary bonus | permanent bonus << 16] (int16 each)
     PLAYER_CHARACTER_POINTS1 = 1102,
+    PLAYER_QUEST_LOG_1_1 = 198,   // 3 fields per slot: id, counters | state << 24, timer
     PLAYER_END = 1282,
     // items and bags
     ITEM_FIELD_OWNER = 6, ITEM_FIELD_CONTAINED = 8, ITEM_FIELD_STACK_COUNT = 14, ITEM_FIELD_DURABILITY = 46,

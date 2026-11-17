@@ -20,7 +20,7 @@ namespace w3n {
 namespace offline {
 
 constexpr uint32_t kWorldDataMaxBytes = 64u << 20;   // a test-region pack is tens of KB
-constexpr uint16_t kWorldDataVersion = 1;
+constexpr uint16_t kWorldDataVersion = 2;
 
 // Loads 'path'. On failure returns false and fills 'err'; 'out' is left empty.
 bool loadWorldData(const char* path, WorldData& out, std::string& err);

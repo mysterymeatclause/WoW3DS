@@ -89,14 +89,37 @@ and adds an authoritative local world core:
 - **Party:** a tank, a healer and two damage dealers join the existing party frame. They follow,
   assist, stay and retreat (`/p follow|assist|stay|retreat`), keep the healer safe, respect threat and
   avoid unintended pulls. The Party Director is a deterministic Utility AI.
+- **P6 party and items:** companions become the player's level (`/p stats`), own real item instances
+  (19 equipment + 16 bag slots), equip by class/level/proficiency, and persist everything. Loot is
+  rolled once per creature and distributed by role in three modes (`/p loot mode manual|smart|autonomous`,
+  `/p loot rate 50..500`, `/p loot rare on|off`). Companion management is available through `/p`
+  commands and five buttons in Social > Group offline.
+- **P6 commands and chat:** `passive`, `defensive`, `aggressive`, `focus`, `tank`, `hold dps`,
+  `regroup`, `prepare`, `heal me`; TinyChat answers with deterministic, rate-limited phrases.
+- **P7.2 conversational AI:** party chat understands natural English (`/p Mira, how much mana do
+  you have?`, `/p Rik, give me all your junk.`, `/p Everyone, fall back.`), executes only
+  validated commands through the game API, answers factual questions from live state, and lets
+  one shared 0.2M Pure GRU phrase short in-character replies for all four companions. The model
+  package is `party_en.w3lang` (433 KB) and works offline; a missing/corrupt package falls back
+  to deterministic templates. See `docs/OFFLINE_P7_2_DESIGN.md` and
+  `docs/OFFLINE_P7_2_BAKEOFF.md`.
+- **P6 loop:** one playable Northshire quest (pickup -> five kills -> turn-in -> rewards) and a
+  provisioner vendor for the first real upgrades, then save/reload.
 - **Optional tiny neural policy:** a 24→16→8 INT8 MLP (628-byte file, 512 MACs) can choose the
   tactical category. The legal-action mask, emergency rules and the deterministic fallback always run;
   a missing or corrupt model cannot hurt the game. On the sample benchmark it only imitates the
   teacher, so the deterministic AI stays the default.
-- **Persistence:** journaled, checksummed, versioned save with a `.bak` fallback; autosave every 60 s.
+- **Persistence:** journaled, checksummed, versioned save (v2) with a `.bak` fallback; autosave every
+  60 s. Version-1 saves are migrated in place: old equipped/bag entries become item instances and
+  characters keep their gear.
 
 Files and the data exporter/trainer are described in
-[`docs/OFFLINE_ARCHITECTURE.md`](docs/OFFLINE_ARCHITECTURE.md) and
+[`docs/OFFLINE_ARCHITECTURE.md`](docs/OFFLINE_ARCHITECTURE.md),
+[`docs/OFFLINE_P6_DESIGN.md`](docs/OFFLINE_P6_DESIGN.md),
+[`docs/OFFLINE_P7_2_DESIGN.md`](docs/OFFLINE_P7_2_DESIGN.md),
+[`docs/OFFLINE_P7_2_BAKEOFF.md`](docs/OFFLINE_P7_2_BAKEOFF.md),
+[`docs/OFFLINE_LOOT_RULES.md`](docs/OFFLINE_LOOT_RULES.md),
+[`docs/OFFLINE_COMPANION_PROGRESS.md`](docs/OFFLINE_COMPANION_PROGRESS.md) and
 [`docs/OFFLINE_DATA_FORMAT.md`](docs/OFFLINE_DATA_FORMAT.md). Short version:
 
 ```
@@ -104,11 +127,16 @@ sdmc:/3ds/w3dproto/offline.w3do         exported world pack (optional)
 sdmc:/3ds/w3dproto/offline_sample.w3do  sample pack (optional)
 sdmc:/3ds/w3dproto/offline/profile.w3d  local save (automatic)
 sdmc:/3ds/w3dproto/offline/party.w3nn   optional trained policy
+sdmc:/3ds/w3dproto/party_en.w3lang      English conversational package (optional; templates without it)
 ```
 
-This is the first milestone, not "offline WoW": quest dialog turn-in, vendors, professions, dungeons
-and full spell fidelity are still missing (see the unsupported list in the architecture document).
-Online mode is unchanged.
+This is no longer only the first milestone: P6 adds persistent companion progression, real item
+instances and equipment, the configurable loot economy, group commands/TinyChat, and one complete
+quest-and-vendor loop. P7.2 adds the English hybrid conversational layer (natural commands,
+grounded answers, explicit memory, four personalities, one shared Pure GRU). Full Vanilla coverage
+(quest chains and gossip trees, per-NPC vendors, professions, dungeons, manual talents, full spell
+fidelity) is still out of scope; see the unsupported list in the architecture document and
+`docs/OFFLINE_P6_DESIGN.md` / `docs/OFFLINE_P7_2_DESIGN.md`. Online mode is unchanged.
 
 ## Installation
 

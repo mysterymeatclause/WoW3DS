@@ -58,6 +58,7 @@ public:
     struct Stats {
         uint32_t packetsIn = 0, packetsOut = 0, updates = 0, loots = 0, kills = 0, deaths = 0, steps = 0;
         uint32_t maxOutQueue = 0;
+        float lastChatMs = 0.0f;   // wall time of the last party-chat turn (P7.2)
     } stats;
 
 private:
@@ -75,6 +76,7 @@ private:
     void sendUpdateObject(const Bytes& body);
     void sendSelfFields();
     void sendInventory();
+    void sendVisibleItems(int owner);
     void sendPartyList();
     void sendPartyStats();
     void sendChat(uint8_t type, uint64_t sender, const std::string& text, const std::string& name = std::string());
@@ -93,9 +95,18 @@ private:
     void handleChat(const Bytes& data, uint32_t nowMs);
     void handleDeath(uint16_t op, const Bytes& data, uint32_t nowMs);
     void handleQuery(uint16_t op, const Bytes& data, uint32_t nowMs);
+    uint64_t playerItemId(uint8_t bag, uint8_t slot) const;
+    void handleItemAction(uint16_t op, const Bytes& data, uint32_t nowMs);
+    // P6-I: quest givers, quest log and the vendor window.
+    void handleNpc(uint16_t op, const Bytes& data, uint32_t nowMs);
+    void sendQuestLog();
+    void sendQuestQuery(uint32_t questId);
+    const QuestDef* questDef(uint32_t id) const;
+    Entity* npcFor(uint64_t guid);
 
     // ---- events / state
     void dispatchEvents(uint32_t nowMs);
+    void sendCombatStates();
     void sendMovementToClient(uint32_t nowMs);
     void applyEventFieldUpdates(uint32_t nowMs);
     void errorLine(const std::string& text, uint32_t nowMs);

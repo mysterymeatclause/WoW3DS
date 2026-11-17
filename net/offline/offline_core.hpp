@@ -22,6 +22,8 @@
 #include <vector>
 
 #include "../wire.hpp"
+#include "party_brain.hpp"
+#include "party_lang.hpp"
 
 namespace w3n {
 namespace offline {
@@ -52,6 +54,13 @@ struct Rng {
 
 // ---------------------------------------------------------------- immutable world data
 enum class Role : uint8_t { Tank = 0, Healer = 1, Dps = 2, Caster = 3 };
+
+// P6-H TinyChat intents (the phrase tables live in offline_commands.cpp).
+enum ChatIntent : uint8_t {
+    ChatAckFollow = 0, ChatAckStay, ChatAckAssist, ChatAckRetreat, ChatAckFocus, ChatAckPrepare, ChatAckHold,
+    ChatLowMana, ChatEquipped, ChatRareLoot, ChatHealerAttacked, ChatPlayerLow, ChatBotDied, ChatWipe,
+    ChatReadyPull, ChatThreat, ChatLevel, ChatCount,
+};
 
 enum class SpellKind : uint8_t {
     Melee = 0,       // a weapon strike (Heroic Strike): melee range, physical school
@@ -113,6 +122,8 @@ struct LootItem {
     uint32_t item = 0;
     uint16_t chance = 0;               // 0..10000 (10000 = always)
     uint16_t minCount = 1, maxCount = 1;
+    // 0 equipment, 1 quest item, 2 crafting material, 3 consumable, 4 guaranteed / scripted
+    uint8_t category = 0;
 };
 
 struct LootTable {
@@ -128,6 +139,15 @@ struct ItemTemplate {
     uint32_t maxStack = 1, buyPrice = 0, sellPrice = 0, armor = 0, delayMs = 2000;
     float dmgMin = 0, dmgMax = 0;
     uint32_t cls = 2, subclass = 0;    // 2 = weapon
+    // ---- P6: server-side item rules (format version 2; version 1 packs default to "no restriction")
+    uint32_t requiredClassMask = 0;    // bit (class - 1); 0 = any class
+    uint32_t requiredSkill = 0, requiredSkillRank = 0;
+    uint32_t unique = 0;               // max simultaneously equipped; 0 = unlimited
+    uint32_t bindType = 0;             // 0 none, 1 on pickup, 2 on equip
+    uint32_t block = 0;                // shield block value
+    std::array<int32_t, 5> stats{};    // strength, agility, stamina, intellect, spirit
+    int32_t spellPower = 0;
+    int32_t critPct = 0;
 };
 
 struct BotTemplate {
@@ -211,7 +231,15 @@ struct Aura {
 
 struct Cooldown { uint32_t spell = 0, endMs = 0, lengthMs = 0; };
 
-struct LootSlotState { uint32_t item = 0; uint16_t count = 0; bool taken = false; };
+struct LootSlotState {
+    uint32_t item = 0;
+    uint16_t count = 0;
+    bool taken = false;
+    uint64_t instanceId = 0;           // P6: created once when a unit claims it
+    uint8_t category = 0;
+    uint8_t quality = 0;
+    bool protectedItem = false;        // rare/epic: player-only unless the policy allows otherwise
+};
 
 struct Entity {
     bool used = false;
@@ -234,10 +262,17 @@ struct Entity {
     bool dead = false;
 
     uint32_t dmgMin = 1, dmgMax = 2, attackMs = 2000, armor = 0;
+    int32_t attackPower = 0, spellPower = 0;
+    uint8_t blockPct = 0, critPct = 5;
+    uint32_t blockValue = 0;
+    uint64_t focusGuid = 0;            // "/p focus" overrides target selection for this bot
+    bool holdDps = false;              // "/p hold dps": no abilities until released
+    uint8_t behavior = 1;              // 0 passive, 1 defensive, 2 aggressive
 
     uint64_t victim = 0, target = 0;
     uint32_t nextSwingMs = 0, respawnAtMs = 0;
     uint32_t lastDamageMs = 0, lastThreatMs = 0;
+    uint64_t lastAttacker = 0;             // last hostile that damaged us (P7.2 retaliation)
     int32_t incomingDamage = 0;        // decayed "recent incoming damage" for features
 
     struct ThreatEntry { uint64_t who = 0; int32_t value = 0; } threat[kMaxThreat];
@@ -279,6 +314,7 @@ struct Entity {
     uint32_t lastMoveSendMs = 0;
     uint8_t netMoveState = 0;          // 0 idle/unknown, 1 "moving" sent, 2 "stopped" sent
     float netO = 0;                    // the orientation the client was last told
+    uint64_t netVictim = 0;            // the victim the client was last told about (combat stance)
     uint32_t recoveringUntilMs = 0;
 
     // Player-only profile pointer index (-1 = none).
@@ -298,17 +334,20 @@ struct SimEvent {
         CastStarted = 7, CastFinished = 8, CastFailed = 9, AttackStarted = 10, AttackStopped = 11,
         AuraApplied = 12, AuraRemoved = 13, AttackError = 14, Message = 15, Looted = 16,
         ThreatChanged = 17, PowerChanged = 18, ItemGained = 19, QuestProgress = 20, QuestComplete = 21,
+        ItemMoved = 22, Equipped = 23, CompanionLevel = 24, Chat = 25,
     };
     uint8_t type = 0;
     uint64_t a = 0, b = 0;             // actor / target (or victim / attacker)
     uint32_t spell = 0;
     int32_t value = 0;
     uint8_t school = 0, flags = 0;
-    uint8_t text[48] = {};             // short message for Message events
+    uint8_t text[160] = {};            // short message / party chat line
 };
 
 // ---------------------------------------------------------------- character profile (persisted)
 struct BagItem { uint32_t entry = 0; uint16_t count = 1; uint8_t slot = 0; };
+
+constexpr int kBagSlots = 16;
 
 struct CharacterProfile {
     bool used = false;
@@ -322,16 +361,25 @@ struct CharacterProfile {
     uint32_t xp = 0, nextXp = 400;
     int32_t hp = 100, power = 100;
     uint32_t maxHp = 100, maxPower = 100;
+    uint32_t baseMaxHp = 100, baseMaxPower = 100;   // before equipment (levels up; P6)
     uint8_t powerType = 0;
     uint32_t money = 0;
     float x = 0, y = 0, z = 0, o = 0;
     uint32_t mapId = 0, zoneId = 0;
+    // P6: items are instances with stable ids; the entry arrays are the display cache used by the
+    // existing Character list / inventory packet code.
+    std::array<uint64_t, 19> equipIds{};
+    std::array<uint64_t, kBagSlots> bagIds{};
     std::array<uint32_t, 19> equipment{};
     std::array<uint32_t, kMaxSpellsPerUnit> spells{};
     uint8_t spellCount = 0;
-    BagItem bag[20];
-    uint8_t bagCount = 0;
     uint8_t skinLook[3] = {0, 0, 0};    // spare look bytes (kept for forward compatibility)
+    // P6 progression / policy
+    uint32_t talentPoints = 0;
+    uint8_t specRank = 0;              // automatic specialization rank (manual trees are deferred)
+    uint8_t lootMode = 1;              // 0 manual, 1 smart auto, 2 autonomous
+    bool autoEquip = true;
+    bool allowRare = false;            // may claim rare/epic items in autonomous mode
 };
 
 struct QuestLogEntry {
@@ -349,6 +397,30 @@ struct PartyCommandState {
     uint8_t formation = 0;
 };
 
+// ---------------------------------------------------------------- item instances (P6)
+// Every item in the offline world exists exactly once. Loot creates an instance only when a unit
+// claims it; transfers move that instance (never copy an entry), so duplication is structurally
+// impossible.
+constexpr int kMaxItemInstances = 384;
+
+struct ItemInstance {
+    bool used = false;
+    uint64_t id = 0;                   // stable, monotonically increasing
+    uint32_t entry = 0;
+    uint16_t count = 1;
+    uint8_t owner = 0;                 // 0 = player, 1..4 = companion index
+    bool equipped = false;
+    uint8_t slot = 0;                  // equipment slot 0..18, else bag slot 0..kBagSlots-1
+    uint32_t durability = 0, maxDurability = 0;
+    uint8_t bindState = 0;             // 0 none, 1 on pickup, 2 on equip
+};
+
+struct LootSettings {
+    uint16_t equipmentRatePct = 100;   // 100 = Vanilla, 150 relaxed, 200 party, 300 fast, custom 50..500
+    uint8_t mode = 1;                  // 0 manual, 1 smart auto, 2 autonomous
+    bool allowRare = false;            // autonomous mode may claim rare/epic equipment
+};
+
 // ---------------------------------------------------------------- the world
 class World {
 public:
@@ -360,6 +432,10 @@ public:
                const std::array<CharacterProfile, kMaxParty>& bots, bool botsEnabled);
     void step(uint32_t nowMs);
     void setGroundQuery(bool (*fn)(float, float, float, float*)) { groundFn_ = fn; }
+    // Terrain/WMO floor under a point, when the platform provides one (offline 3DS).
+    bool groundAt(float x, float y, float zRef, float* z) const {
+        return groundFn_ && groundFn_(x, y, zRef, z);
+    }
 
     Entity* entity(uint64_t guid);
     const Entity* entity(uint64_t guid) const;
@@ -409,8 +485,39 @@ public:
     bool takeLoot(Entity& corpse, int slot, uint32_t nowMs);
     uint32_t takeLootMoney(Entity& corpse, uint32_t nowMs);
     void addItemToPlayer(uint32_t entry, uint16_t count, uint32_t nowMs);
+    bool addItem(int owner, uint32_t entry, uint16_t count, uint32_t nowMs);
     void addMoneyToPlayer(uint32_t copper, uint32_t nowMs);
+    // ---- P6: item instances, ownership, equipment and progression
+    ItemInstance* item(uint64_t id);
+    const ItemInstance* item(uint64_t id) const;
+    uint64_t createItem(uint32_t entry, uint16_t count, int owner, bool equipped = false, uint8_t slot = 0);
+    bool destroyItem(uint64_t id);
+    bool transferItem(uint64_t id, int toOwner, uint32_t nowMs);   // bag -> bag, atomically
+    bool equipFromBag(int owner, uint64_t id, uint32_t nowMs);
+    bool unequipSlot(int owner, uint8_t slot, uint32_t nowMs);
+    int freeBagSlot(int owner) const;
+    int bagItemCount(int owner) const;
+    bool canEquip(int owner, const ItemTemplate& it, uint8_t slot, std::string* why = nullptr) const;
+    uint8_t equipSlotFor(const ItemTemplate& it) const;
+    int32_t scoreItem(const Entity& bot, const ItemTemplate& it, const ItemTemplate* equipped) const;
+    bool isUpgradeFor(const Entity& bot, const ItemTemplate& it, int32_t* margin = nullptr) const;
+    void refreshProfileItems(int owner);
+    void recalcStats(int owner);
+    void syncCompanionLevels(uint32_t nowMs);
+    void restoreQuestLog(const std::vector<QuestLogEntry>& q) { questLog_ = q; }
+    void setLootSettings(const LootSettings& s) { loot_ = s; }
+    const LootSettings& lootSettings() const { return loot_; }
+    bool claimLoot(Entity& corpse, int slot, int owner, uint32_t nowMs);   // false = no space / invalid
+    int distributeLoot(Entity& corpse, uint32_t nowMs);                   // smart auto; returns claims
+    uint32_t itemCount() const { return itemCount_; }
+    const ItemInstance* itemAt(int index) const { return (index >= 0 && index < kMaxItemInstances) ? &items_[index] : nullptr; }
+    // Save/load and first-run seeding (the session layer owns the persisted registry).
+    bool restoreItem(const ItemInstance& it);
+    void seedStartingGear();
+    uint64_t nextItemId() const { return nextItemId_; }
     void addXp(Entity& e, uint32_t xp, uint32_t nowMs);
+    // Roll a creature's loot once (public so the PC tests can exercise the economy deterministically).
+    void rollLoot(Entity& e);
     // Player resurrection (corpse reclaim / spirit healer): clears combat and restores a share of HP.
     void revive(Entity& e, int32_t hpPercent, uint32_t nowMs);
     // Cancel an in-progress cast (player pressed cancel / an interrupt landed).
@@ -420,6 +527,21 @@ public:
     void setPartyCommand(int botIndex, uint8_t mode, uint32_t nowMs);
     void setAllPartyCommands(uint8_t mode, uint32_t nowMs);
     void handlePartyChat(const std::string& text, uint32_t nowMs);
+    // P6 canonical parser retained as a fallback/reference; P7.2 natural chat uses PartyBrain.
+    void handleLegacyPartyChat(const std::string& text, uint32_t nowMs);
+    void speakNow(int who, const std::string& text);
+    bool loadPartyLanguage(const char* path) {
+        const bool ok = language_.load(path);
+        if (ok) brain_.attach(&language_);
+        return ok;
+    }
+    PartyLanguage& language() { return language_; }
+    PartyBrain& brain() { return brain_; }
+    // P6-H: lightweight event-driven party dialogue (no generative model, no spam).
+    void say(int botIndex, const char* text);
+    void sayPhrase(int botIndex, uint8_t intent);
+    void noteEquipped(int owner, uint32_t entry);
+    void noteLootRare(int owner, uint32_t entry);
     // profiles_[0] = the player, profiles_[1..4] = the four companions.
     CharacterProfile& playerProfile() { return profiles_[0]; }
     const CharacterProfile& playerProfile() const { return profiles_[0]; }
@@ -431,6 +553,7 @@ public:
     int questKillProgress(uint32_t questId) const;
     bool questComplete(uint32_t questId) const;
     bool turnInQuest(uint32_t questId, uint32_t nowMs);
+    bool abandonQuest(uint32_t questId);
     const std::vector<QuestLogEntry>& questLog() const { return questLog_; }
 
     Rng& rng() { return rng_; }
@@ -451,7 +574,6 @@ private:
     void resolveSwing(Entity& a, Entity& b, uint32_t nowMs);
     void onDeath(Entity& e, Entity& killer, uint32_t nowMs);
     void respawn(Entity& e, uint32_t nowMs);
-    void rollLoot(Entity& e);
     void updateThreatDecay(uint32_t nowMs);
     uint64_t tickCount() const { return tick_; }
     void moveToward(Entity& e, float tx, float ty, uint32_t nowMs, float stopAt);
@@ -465,6 +587,10 @@ private:
     Entity* player_ = nullptr;
     Entity* bots_[kMaxParty] = {nullptr, nullptr, nullptr, nullptr};
     CharacterProfile profiles_[kMaxParty + 1];
+    ItemInstance items_[kMaxItemInstances];
+    uint64_t nextItemId_ = 1;
+    uint32_t itemCount_ = 0;
+    LootSettings loot_;
     std::vector<QuestLogEntry> questLog_;
     PartyCommandState commands_;
     SimEvent events_[kMaxEvents];
@@ -474,7 +600,13 @@ private:
     uint32_t seed_ = 1;
     uint32_t now_ = 0, lastStepMs_ = 0;
     uint64_t tick_ = 0;
+    uint32_t chatCd_[kMaxParty] = {0, 0, 0, 0};
+    uint32_t chatGroupCd_ = 0;
+    uint32_t lastChatMs_[kMaxParty] = {0, 0, 0, 0};
+    char lastChatText_[kMaxParty][64] = {};
     bool (*groundFn_)(float, float, float, float*) = nullptr;
+    PartyLanguage language_;
+    PartyBrain brain_;
 };
 
 // A tiny helper shared by the data loader, the server and the tests.

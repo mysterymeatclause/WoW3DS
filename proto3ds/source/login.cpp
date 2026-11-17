@@ -22,13 +22,20 @@ static const char* kOfflineSavePath = "sdmc:/3ds/w3dproto/offline/profile.w3d";
 static const char* kOfflineModelPath = "sdmc:/3ds/w3dproto/offline/party.w3nn";
 static const char* kOfflineTracePath = "sdmc:/3ds/w3dproto/offline_trace.txt";
 static const char* kOfflineAutoPath = "sdmc:/3ds/w3dproto/offline_start.txt";
-static const char* kOfflineBuildTag = "offline-2026-11-17-b";
+static const char* kOfflineBuildTag = "offline-2026-11-17-p72";
 
 static bool fileExists(const char* path) {
     FILE* f = fopen(path, "rb");
     if (!f) return false;
     fclose(f);
     return true;
+}
+
+// Offline companions and creatures are server-driven, so their Z must follow the same terrain
+// the player walks on. Without this the bots keep the spawn height and walk on air.
+static bool offlineGroundAt(float x, float y, float zRef, float* z) {
+    bool held = false;
+    return streamerFloorHeight(x, y, zRef, z, nullptr, &held) && !held;
 }
 
 // A crash that leaves no frame of evidence is expensive: every offline step appends one line to a
@@ -335,6 +342,11 @@ bool LoginFlow::startOffline() {
         return false;
     }
     offlineSession_.setup(&offlineData_, kOfflineSavePath);
+    offlineSession_.setGroundQuery(&offlineGroundAt);
+    if (offlineSession_.world().loadPartyLanguage("sdmc:/3ds/w3dproto/party_en.w3lang"))
+        offlineTrace("startOffline: language package loaded");
+    else
+        offlineTrace("startOffline: language package missing; deterministic templates only");
     offlineTrace("startOffline: setup done");
     if (!offlineSession_.open(err)) {
         // A corrupt save must not lock the player out: move it aside and start a fresh profile.
@@ -655,9 +667,12 @@ void LoginFlow::networkOffline() {
                     const w3n::offline::Entity* e = offlineSession_.world().byIndex(i);
                     if (e && e->used) ++used;
                 }
-                perf::event("offline: %u frames, sim avg %.2f ms max %.2f ms | %u packets in / %u out | %d entities | policy %d",
+                perf::event("offline: %u frames, sim avg %.2f ms max %.2f ms | %u packets in / %u out | %d entities | policy %d | chat %.2f ms, lang %u/%.2f ms",
                             offlineFrames_, avg, mx, offlineSession_.stats.packetsIn, offlineSession_.stats.packetsOut, used,
-                            offlinePolicyLoaded_ ? 1 : 0);
+                            offlinePolicyLoaded_ ? 1 : 0,
+                            offlineSession_.stats.lastChatMs,
+                            offlineSession_.world().language().stats.generated,
+                            offlineSession_.world().language().stats.lastMs);
                 offlineSimTicks_ = offlineSimMaxTicks_ = 0;
                 offlineFrames_ = 0;
                 offlineReportMs_ = sessionMs();

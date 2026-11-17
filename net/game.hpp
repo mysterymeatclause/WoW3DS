@@ -552,6 +552,8 @@ public:
     void attach(WorldClient& wc, uint32_t nowMs);
     void detach();
     bool attached() const { return wc_ != nullptr; }
+    // True when the packets come from OfflineWorldCore (no socket): enables the companion panel.
+    bool offline() const { return wc_ && wc_->packetSink != nullptr; }
     // Sends queued movement packets and object queries.
     void update(uint32_t nowMs);
 

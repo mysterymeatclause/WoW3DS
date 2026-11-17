@@ -130,7 +130,7 @@ bool readSpawns(Bin& b, WorldData& w) {
     return !b.bad;
 }
 
-bool readLoot(Bin& b, WorldData& w) {
+bool readLoot(Bin& b, WorldData& w, uint16_t ver) {
     uint32_t n = b.u32();
     if (b.bad || n > kMaxLootTables) return false;
     w.loot.clear();
@@ -147,6 +147,7 @@ bool readLoot(Bin& b, WorldData& w) {
             it.chance = b.u16();
             it.minCount = b.u16();
             it.maxCount = b.u16();
+            if (ver >= 2) it.category = b.u8();
             t.items.push_back(it);
         }
         if (!b.bad) w.loot.push_back(std::move(t));
@@ -154,7 +155,7 @@ bool readLoot(Bin& b, WorldData& w) {
     return !b.bad;
 }
 
-bool readItems(Bin& b, WorldData& w) {
+bool readItems(Bin& b, WorldData& w, uint16_t ver) {
     uint32_t n = b.u32();
     if (b.bad || n > kMaxItems) return false;
     w.items.clear();
@@ -178,6 +179,17 @@ bool readItems(Bin& b, WorldData& w) {
         t.dmgMax = b.f32();
         t.cls = b.u32();
         t.subclass = b.u32();
+        if (ver >= 2) {
+            t.requiredClassMask = b.u32();
+            t.requiredSkill = b.u32();
+            t.requiredSkillRank = b.u32();
+            t.unique = b.u32();
+            t.bindType = b.u32();
+            t.block = b.u32();
+            for (int32_t& s : t.stats) s = b.i32();
+            t.spellPower = b.i32();
+            t.critPct = b.i32();
+        }
         if (!b.bad) w.items.push_back(std::move(t));
     }
     return !b.bad;
@@ -385,8 +397,8 @@ bool loadWorldDataBuffer(const uint8_t* data, size_t size, WorldData& out, std::
     const uint32_t magic = h.u32();
     if (magic != fourcc("W3DO")) { err = "not an offline world pack (bad magic)"; return false; }
     const uint16_t version = h.u16();
-    if (version != kWorldDataVersion) {
-        err = "unsupported offline pack version " + std::to_string(version) + " (this build reads version 1)";
+    if (version < 1 || version > kWorldDataVersion) {
+        err = "unsupported offline pack version " + std::to_string(version) + " (this build reads versions 1 and 2)";
         return false;
     }
     h.u16();   // flags, reserved
@@ -414,8 +426,8 @@ bool loadWorldDataBuffer(const uint8_t* data, size_t size, WorldData& out, std::
             case fourcc("INFO"): ok = readInfo(b, out); haveInfo = true; break;
             case fourcc("CREA"): ok = readCreatures(b, out); haveCreatures = true; break;
             case fourcc("SPWN"): ok = readSpawns(b, out); haveSpawns = true; break;
-            case fourcc("LOOT"): ok = readLoot(b, out); break;
-            case fourcc("ITEM"): ok = readItems(b, out); break;
+            case fourcc("LOOT"): ok = readLoot(b, out, version); break;
+            case fourcc("ITEM"): ok = readItems(b, out, version); break;
             case fourcc("SPEL"): ok = readSpells(b, out); break;
             case fourcc("QUES"): ok = readQuests(b, out); break;
             case fourcc("BOTS"): ok = readBots(b, out); haveBots = true; break;
@@ -469,15 +481,6 @@ void sampleSpell(WorldData& w, uint32_t id, const char* name, SpellKind kind, ui
     w.spells.push_back(std::move(s));
 }
 
-void sampleItem(WorldData& w, uint32_t entry, const char* name, uint32_t display, uint32_t quality, uint32_t invType,
-                uint32_t maxStack, uint32_t sell, uint32_t delay, float lo, float hi) {
-    ItemTemplate t;
-    t.entry = entry; t.name = name; t.displayId = display; t.quality = quality; t.inventoryType = invType;
-    t.maxStack = maxStack; t.sellPrice = sell; t.buyPrice = sell * 4; t.delayMs = delay;
-    t.dmgMin = lo; t.dmgMax = hi; t.cls = 2; t.subclass = 7;   // 7 = one-handed sword
-    w.items.push_back(std::move(t));
-}
-
 bool buildSampleWorldData(WorldData& w) {
     w = WorldData();
     w.name = "Northshire Abbey (offline sample)";
@@ -494,6 +497,7 @@ bool buildSampleWorldData(WorldData& w) {
         {6, "Kobold Vermin", 41, 1, 55, 50, 2, 5, 1900, 2},
         {73, "Defias Thug", 377, 2, 60, 60, 3, 6, 2100, 3},
         {197, "Marshal McBride", 1297, 30, 500, 0, 8, 12, 2000, 0},
+        {198, "Abbey Quartermaster", 1299, 30, 500, 0, 8, 12, 2000, 0},
     };
     for (const C& c : cs) {
         CreatureTemplate t;
@@ -508,14 +512,16 @@ bool buildSampleWorldData(WorldData& w) {
         t.dmgMax = (uint16_t)c.dmgMax;
         t.attackMs = c.atkMs;
         t.lootId = c.loot;
-        t.npcFlags = c.entry == 197 ? 3 : 0;   // gossip | quest giver
+        t.npcFlags = c.entry == 197 ? 2 : (c.entry == 198 ? 4 : 0);   // quest giver / vendor
         t.power = c.entry == 6 ? 200u : 0u;    // the kobold can pay for its Fireball
         t.combatReach = 1.5f;
         t.creatureType = c.entry == 299 ? 1 : 7;   // beast / humanoid
         if (c.entry == 6) t.abilities[t.abilityCount++] = 133;   // Kobold Fireball: gives the rogue something to Kick
+        t.aggroRange = (c.entry == 197 || c.entry == 198) ? 0.0f : 12.0f;
         w.creatures.push_back(std::move(t));
     }
     w.creatures[3].subname = "Northshire Guard";
+    w.creatures[4].subname = "Northshire Provisioner";
     w.creatures[3].aggroRange = 0.0f;
 
     // ---- spawns around the abbey
@@ -525,6 +531,7 @@ bool buildSampleWorldData(WorldData& w) {
         {6, -10, 8, 0, 3.0f}, {6, -18, 2, 0, 5.0f}, {6, 2, -14, 0, 2.5f},
         {73, 26, -8, 0, 3.5f}, {73, 31, -2, 0, 4.5f},
         {197, 3, -2, 0, 1.5f},
+        {198, 5, -6, 0, 1.9f},
     };
     for (const S& s : ss) {
         Spawn sp;
@@ -534,22 +541,43 @@ bool buildSampleWorldData(WorldData& w) {
         w.spawns.push_back(sp);
     }
 
-    // ---- items
-    sampleItem(w, 25, "Worn Shortsword", 1542, 1, 21, 1, 1, 1900, 1.0f, 3.0f);
-    sampleItem(w, 38, "Recruit's Shirt", 9900, 1, 4, 1, 1, 0, 0.0f, 0.0f);
-    sampleItem(w, 2589, "Linen Cloth", 6803, 1, 0, 20, 13, 0, 0.0f, 0.0f);
-    sampleItem(w, 750, "Tough Wolf Meat", 6362, 1, 0, 10, 4, 0, 0.0f, 0.0f);
+    // ---- items (P6: real slots, class restrictions, stats, weapon damage)
+    auto item = [&](uint32_t entry, const char* name, uint32_t display, uint32_t quality, uint32_t cls, uint32_t sub,
+                    uint32_t inv, uint32_t reqLevel, uint32_t armor, uint32_t delay, float lo, float hi, uint32_t stack,
+                    uint32_t sell, uint32_t mask, uint32_t block, int str, int agi, int sta, int intel, int spi,
+                    uint32_t bind) {
+        ItemTemplate t;
+        t.entry = entry; t.name = name; t.displayId = display; t.quality = quality;
+        t.cls = cls; t.subclass = sub; t.inventoryType = inv; t.requiredLevel = reqLevel;
+        t.armor = armor; t.delayMs = delay; t.dmgMin = lo; t.dmgMax = hi;
+        t.maxStack = stack; t.sellPrice = sell; t.buyPrice = sell * 4;
+        t.requiredClassMask = mask; t.block = block; t.bindType = bind;
+        t.stats = {str, agi, sta, intel, spi};
+        w.items.push_back(std::move(t));
+    };
+    item(25, "Worn Shortsword", 1542, 1, 2, 7, 21, 1, 0, 1900, 1.0f, 3.0f, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+    item(38, "Recruit's Shirt", 9900, 1, 4, 1, 4, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+    item(2589, "Linen Cloth", 6803, 1, 7, 0, 0, 1, 0, 0, 0, 0, 20, 13, 0, 0, 0, 0, 0, 0, 0, 0);
+    item(750, "Tough Wolf Meat", 6362, 1, 7, 0, 0, 1, 0, 0, 0, 0, 10, 4, 0, 0, 0, 0, 0, 0, 0, 0);
+    item(1001, "Recruit's Leather Vest", 9901, 2, 4, 2, 5, 1, 20, 0, 0, 0, 1, 40, 0x40D, 0, 0, 0, 2, 0, 0, 2);
+    item(1002, "Militia Shoulderpads", 9902, 2, 4, 2, 3, 1, 12, 0, 0, 0, 1, 30, 0x40D, 0, 0, 0, 1, 0, 0, 2);
+    item(1003, "Abbey Defender's Shield", 9903, 2, 4, 6, 14, 1, 40, 0, 0, 0, 1, 60, 0x01, 5, 0, 0, 2, 0, 0, 2);
+    item(1004, "Kobold Cloth Robe", 9904, 2, 4, 1, 20, 1, 10, 0, 0, 0, 1, 35, 0x190, 0, 0, 0, 0, 2, 1, 2);
+    item(1005, "Defias Dagger", 9905, 2, 2, 13, 13, 1, 0, 1700, 2.0f, 5.0f, 1, 45, 0x0D, 0, 0, 1, 0, 0, 0, 2);
+    item(1006, "Northshire Bracers", 9906, 2, 4, 2, 9, 1, 6, 0, 0, 0, 1, 20, 0, 0, 0, 0, 1, 0, 0, 2);
+    item(1007, "Kobold Ear", 9907, 1, 12, 0, 0, 1, 0, 0, 0, 0, 10, 2, 0, 0, 0, 0, 0, 0, 0, 0);
+    item(1008, "Militia Belt", 9908, 2, 4, 2, 6, 1, 8, 0, 0, 0, 1, 25, 0, 0, 0, 0, 1, 0, 0, 2);
 
-    // ---- loot
+    // ---- loot (category: 0 equipment, 1 quest item, 2 material, 3 consumable, 4 guaranteed)
     auto loot = [&](uint32_t id, uint32_t lo, uint32_t hi, std::initializer_list<LootItem> items) {
         LootTable t;
         t.id = id; t.moneyMin = lo; t.moneyMax = hi;
         for (const LootItem& i : items) t.items.push_back(i);
         w.loot.push_back(std::move(t));
     };
-    loot(1, 5, 23, {{750, 6000, 1, 2}, {2589, 3000, 1, 2}});
-    loot(2, 4, 18, {{2589, 4000, 1, 1}});
-    loot(3, 10, 35, {{2589, 5000, 1, 2}, {25, 1500, 1, 1}});
+    loot(1, 5, 23, {{750, 6000, 1, 2, 2}, {2589, 3000, 1, 2, 2}, {1001, 1200, 1, 1, 0}, {1005, 800, 1, 1, 0}});
+    loot(2, 4, 18, {{2589, 4000, 1, 1, 2}, {1004, 1000, 1, 1, 0}, {1002, 1000, 1, 1, 0}, {1007, 2000, 1, 1, 2}});
+    loot(3, 10, 35, {{2589, 5000, 1, 2, 2}, {1005, 1200, 1, 1, 0}, {1003, 600, 1, 1, 0}, {25, 1500, 1, 1, 0}});
 
     // ---- spells (a deliberately small, documented subset)
     sampleSpell(w, 6603, "Attack", SpellKind::Melee, 0, 0, 0, 0, 5, 0, 0, 1, 2, 0, 0, false, true);
@@ -577,8 +605,11 @@ bool buildSampleWorldData(WorldData& w) {
         b.skin = 1; b.face = 1;
         b.spellCount = 0;
         for (uint32_t s : spells) b.spells[b.spellCount++] = s;
-        b.equipment[15] = 25;   // main hand
-        b.equipment[3] = 38;    // shirt
+        // P6 starting kits: class-legal gear so the equipment system is visible from the first fight.
+        if (role == Role::Tank) { b.equipment[15] = 25; b.equipment[4] = 1001; b.equipment[16] = 1003; }
+        else if (role == Role::Healer) { b.equipment[4] = 1004; }
+        else if (role == Role::Caster) { b.equipment[4] = 1004; }
+        else { b.equipment[15] = 1005; b.equipment[4] = 1001; }
         b.followDistance = role == Role::Tank ? 3.5f : 6.0f;
     };
     //        i  name          race cls gender role            lvl hp  power pt display

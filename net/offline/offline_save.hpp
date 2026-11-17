@@ -21,7 +21,7 @@
 namespace w3n {
 namespace offline {
 
-constexpr uint16_t kSaveVersion = 1;
+constexpr uint16_t kSaveVersion = 2;
 
 struct OfflineSaveData {
     uint32_t version = kSaveVersion;
@@ -34,6 +34,9 @@ struct OfflineSaveData {
     uint8_t active = 0;
     CharacterProfile player;
     std::array<CharacterProfile, kMaxParty> bots{};
+    std::vector<ItemInstance> items;
+    uint64_t nextItemId = 1;
+    LootSettings loot{};
     PartyCommandState commands{};
     std::vector<QuestLogEntry> quests;
 };
