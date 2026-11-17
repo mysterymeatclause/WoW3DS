@@ -4,8 +4,10 @@
 // below. The simulation advances in fixed 50 ms steps, uses integer health/damage and a seeded
 // xorshift RNG, so the same inputs (seed, positions, actions, time) produce the same result.
 #include "offline_core.hpp"
+#include "offline_data.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 
@@ -89,6 +91,14 @@ void World::reset(uint32_t nowMs, uint32_t seed, const CharacterProfile& player,
     for (ItemInstance& it : items_) it = ItemInstance();
     itemCount_ = 0;
     nextItemId_ = 1;
+    if (!spawnStates_) spawnStates_ = std::make_unique<SpawnStateSlot[]>(kMaxSpawnStates);
+    for (int i = 0; i < kMaxSpawnStates; ++i) spawnStates_[i] = SpawnStateSlot();
+    spawnStateClock_ = 0;
+    streamStats_ = StreamStats();
+    zoneId_ = data_ ? data_->zoneId : 0;
+    mapId_ = player.mapId ? player.mapId : (data_ ? data_->mapId : 0);
+    lastStreamMs_ = 0;
+    lastStreamX_ = lastStreamY_ = 0;
 
     profiles_[0] = player;
     profiles_[0].isBot = false;
@@ -185,14 +195,19 @@ void World::reset(uint32_t nowMs, uint32_t seed, const CharacterProfile& player,
         p.x = e.x; p.y = e.y; p.z = e.z; p.o = e.o;
     }
 
-    // ---- creatures from the immutable spawn list
-    if (data_) {
+    // ---- creatures: v2 keeps the legacy first-N list; v3 activates the nearest resident spawns
+    if (data_ && data_->streamed && data_->pack) {
+        updateStreaming(nowMs);
+    } else if (data_) {
         int idx = 0;
         for (const Spawn& s : data_->spawns) {
             if (idx >= kMaxEntities - 5) break;
             spawnCreature(s, nowMs, idx++);
         }
     }
+    streamStats_.activeCreatures = 0;
+    for (const Entity& e : pool_)
+        if (e.used && e.objType == 3) ++streamStats_.activeCreatures;
     commands_ = PartyCommandState();
     emitText(SimEvent::Message, 0, "Offline world ready");
     applyGround(*player_);
@@ -201,7 +216,9 @@ void World::reset(uint32_t nowMs, uint32_t seed, const CharacterProfile& player,
 void World::spawnCreature(const Spawn& s, uint32_t nowMs, int index) {
     const CreatureTemplate* t = data_ ? data_->creature(s.entry) : nullptr;
     if (!t) return;
-    const uint64_t guid = 0xF130000000000000ull | ((uint64_t)(t->entry & 0xFFFFFF) << 24) | (uint64_t)(uint32_t)(index + 1);
+    const uint64_t guid = s.guid
+        ? (0xF130000000000000ull | (uint64_t)s.guid)
+        : (0xF130000000000000ull | ((uint64_t)(t->entry & 0xFFFFFF) << 24) | (uint64_t)(uint32_t)(index + 1));
     if (entity(guid)) return;
     Entity& e = allocate(guid);
     if (!e.used) return;
@@ -236,6 +253,163 @@ void World::spawnCreature(const Spawn& s, uint32_t nowMs, int index) {
     e.lootCount = 0;
     e.dead = false;
     applyGround(e);
+}
+
+SpawnRuntimeState* World::findSpawnState(uint32_t guid) {
+    if (!spawnStates_) return nullptr;
+    for (int i = 0; i < kMaxSpawnStates; ++i) {
+        SpawnRuntimeState& s = spawnStates_[i].state;
+        if (s.used && s.guid == guid) return &s;
+    }
+    return nullptr;
+}
+
+SpawnRuntimeState& World::ensureSpawnState(uint32_t guid) {
+    if (!spawnStates_) spawnStates_ = std::make_unique<SpawnStateSlot[]>(kMaxSpawnStates);
+    SpawnStateSlot* freeSlot = nullptr;
+    SpawnStateSlot* oldest = &spawnStates_[0];
+    for (int i = 0; i < kMaxSpawnStates; ++i) {
+        SpawnStateSlot& slot = spawnStates_[i];
+        if (slot.state.used && slot.state.guid == guid) return slot.state;
+        if (!slot.state.used && !freeSlot) freeSlot = &slot;
+        if (slot.lastUse < oldest->lastUse) oldest = &slot;
+    }
+    SpawnStateSlot& slot = freeSlot ? *freeSlot : *oldest;
+    slot.state = SpawnRuntimeState();
+    slot.state.guid = guid;
+    slot.state.used = 1;
+    slot.lastUse = ++spawnStateClock_;
+    return slot.state;
+}
+
+void World::applySpawnState(Entity& e, const SpawnRuntimeState& st, uint32_t nowMs) {
+    (void)nowMs;
+    e.dead = st.dead != 0;
+    e.looted = st.looted != 0;
+    e.lootMoney = st.money;
+    e.lootCount = std::min<uint8_t>(st.lootCount, kMaxLoot);
+    for (int i = 0; i < e.lootCount; ++i) e.loot[i] = st.loot[(size_t)i];
+    e.respawnAtMs = st.respawnAtMs;
+    if (e.dead) {
+        e.hp = 0;
+        e.aiState = 4;
+        e.victim = e.target = 0;
+    }
+}
+
+void World::saveEntityState(Entity& e) {
+    if (e.objType != 3 || !e.guid) return;
+    const uint32_t spawnGuid = (uint32_t)(e.guid & 0xFFFFFFFFu);
+    if (!spawnGuid) return;
+    if (!e.dead && !e.looted && !e.lootCount && !e.respawnAtMs) {
+        if (SpawnRuntimeState* st = findSpawnState(spawnGuid)) *st = SpawnRuntimeState();
+        return;
+    }
+    SpawnRuntimeState& st = ensureSpawnState(spawnGuid);
+    st.dead = e.dead ? 1 : 0;
+    st.looted = e.looted ? 1 : 0;
+    st.respawnAtMs = e.respawnAtMs;
+    st.money = e.lootMoney;
+    st.lootCount = std::min<uint8_t>(e.lootCount, kMaxLoot);
+    for (int i = 0; i < st.lootCount; ++i) st.loot[(size_t)i] = e.loot[(size_t)i];
+}
+
+void World::updateStreaming(uint32_t nowMs) {
+    if (!data_ || !data_->streamed || !data_->pack || !player_) return;
+    Entity& p = *player_;
+    const float moved = std::sqrt((p.x - lastStreamX_) * (p.x - lastStreamX_) +
+                                  (p.y - lastStreamY_) * (p.y - lastStreamY_));
+    if (lastStreamMs_ && nowMs - lastStreamMs_ < 250 && moved < 32.0f) return;
+
+    const auto t0 = std::chrono::steady_clock::now();
+    lastStreamMs_ = nowMs;
+    lastStreamX_ = p.x;
+    lastStreamY_ = p.y;
+    ++streamStats_.updates;
+
+    std::string err;
+    if (!data_->pack->ensureAround(mapId_, p.x, p.y, 1, err)) return;
+    data_->pack->evictFar(p.x, p.y, 3000.0f);
+    data_->pack->collectSpawns(mapId_, streamCandidates_);
+    streamStats_.peakResidentSpawns = std::max<uint32_t>(streamStats_.peakResidentSpawns,
+                                                         (uint32_t)streamCandidates_.size());
+    std::sort(streamCandidates_.begin(), streamCandidates_.end(), [&](const Spawn& a, const Spawn& b) {
+        const float ax = a.x - p.x, ay = a.y - p.y;
+        const float bx = b.x - p.x, by = b.y - p.y;
+        return ax * ax + ay * ay < bx * bx + by * by;
+    });
+
+    constexpr uint32_t kCapacity = kMaxEntities - 5;
+    constexpr float kActivateDist = 300.0f;
+    constexpr float kDeactivateDist = 420.0f;
+
+    // The desired set is the nearest spawns that can be represented by the current pool. A
+    // dead+already-looted spawn is skipped until its respawn timer expires.
+    std::vector<Spawn> desired;
+    desired.reserve(kCapacity);
+    for (const Spawn& s : streamCandidates_) {
+        if (desired.size() >= kCapacity) break;
+        const uint32_t sg = s.guid ? s.guid : (s.entry ^ (uint32_t)desired.size());
+        const float dx = s.x - p.x, dy = s.y - p.y;
+        if (dx * dx + dy * dy > kActivateDist * kActivateDist) break;
+        if (SpawnRuntimeState* st = findSpawnState(sg)) {
+            if (st->dead && st->looted && st->respawnAtMs > nowMs) continue;
+            if (st->dead && st->respawnAtMs <= nowMs) *st = SpawnRuntimeState();
+        }
+        desired.push_back(s);
+    }
+
+    uint32_t active = 0;
+    for (Entity& e : pool_) if (e.used && e.objType == 3) ++active;
+
+    for (Entity& e : pool_) {
+        if (!e.used || e.objType != 3) continue;
+        const uint32_t sg = (uint32_t)(e.guid & 0xFFFFFFFFu);
+        bool wanted = false;
+        for (const Spawn& s : desired)
+            if ((s.guid ? s.guid : (s.entry ^ 0)) == sg) { wanted = true; break; }
+        const float dx = e.x - p.x, dy = e.y - p.y;
+        const float dist = std::sqrt(dx * dx + dy * dy);
+        const bool combat = e.victim != 0 || (e.lastAttacker != 0 && nowMs - e.lastDamageMs < 5000);
+        const bool far = dist > kDeactivateDist;
+        const bool replace = !wanted && (active >= kCapacity || dist > kActivateDist);
+        if (combat || (!far && !replace)) continue;
+        saveEntityState(e);
+        e = Entity();
+        --active;
+        ++streamStats_.deactivations;
+    }
+
+    for (const Spawn& s : desired) {
+        if (active >= kCapacity) break;
+        const uint32_t sg = s.guid ? s.guid : (s.entry ^ 0);
+        const uint64_t guid = 0xF130000000000000ull | (uint64_t)sg;
+        if (entity(guid)) continue;
+        SpawnRuntimeState* st = findSpawnState(sg);
+        if (st && st->dead && st->looted && st->respawnAtMs > nowMs) continue;
+        spawnCreature(s, nowMs, 0);
+        if (Entity* e = entity(guid)) {
+            if (st) applySpawnState(*e, *st, nowMs);
+            ++active;
+            ++streamStats_.activations;
+        }
+    }
+
+    if (const RegionInfo* region = data_->pack->regionForPoint(mapId_, p.x, p.y)) {
+        if (region->zoneId && region->zoneId != zoneId_) {
+            zoneId_ = region->zoneId;
+            emit(SimEvent::ZoneChanged, p.guid, 0, 0, (int32_t)zoneId_);
+        }
+    }
+
+    streamStats_.activeCreatures = active;
+    uint32_t states = 0;
+    if (spawnStates_)
+        for (int i = 0; i < kMaxSpawnStates; ++i) if (spawnStates_[i].state.used) ++states;
+    streamStats_.stateEntries = states;
+    const auto t1 = std::chrono::steady_clock::now();
+    streamStats_.lastUpdateUs = (uint32_t)std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+    streamStats_.maxUpdateUs = std::max(streamStats_.maxUpdateUs, streamStats_.lastUpdateUs);
 }
 
 // ---------------------------------------------------------------- events
@@ -429,6 +603,37 @@ void World::applyGround(Entity& e) {
 void World::setPosition(Entity& e, float x, float y, float z, float o) {
     e.x = x; e.y = y; e.z = z; e.o = o;
     if (!e.self && !e.bot) { e.homeX = x; e.homeY = y; e.homeZ = z; e.homeO = o; }
+}
+
+void World::teleportTo(uint32_t mapId, float x, float y, float z, float o, uint32_t nowMs) {
+    if (!player_) return;
+    // Preserve killed/looted state for every old-map creature before dropping the pool.
+    for (Entity& e : pool_) {
+        if (e.used && e.objType == 3) {
+            saveEntityState(e);
+            e = Entity();
+        }
+    }
+    mapId_ = mapId;
+    zoneId_ = 0;
+    lastStreamMs_ = 0;
+    lastStreamX_ = lastStreamY_ = 0;
+    streamCandidates_.clear();
+    setPosition(*player_, x, y, z, o);
+    player_->homeX = x; player_->homeY = y; player_->homeZ = z; player_->homeO = o;
+    player_->victim = player_->target = 0;
+    player_->castSpell = 0;
+    for (int i = 0; i < kMaxParty; ++i) {
+        Entity* b = bots_[(size_t)i];
+        if (!b) continue;
+        const float a = (float)i * 1.5708f + 1.2f;
+        setPosition(*b, x + std::cos(a) * 3.5f, y + std::sin(a) * 3.5f, z, o);
+        b->homeX = b->x; b->homeY = b->y; b->homeZ = b->z;
+        b->victim = b->target = 0;
+        b->castSpell = 0;
+    }
+    streamStats_.activeCreatures = 0;
+    updateStreaming(nowMs);
 }
 
 void World::moveEntity(Entity& e, float tx, float ty, uint32_t nowMs, float stopAt) {
@@ -1102,6 +1307,7 @@ void World::tickEntity(Entity& e, uint32_t nowMs, bool isPlayer) {
 }
 
 void World::step(uint32_t nowMs) {
+    if (data_ && data_->streamed && data_->pack && player_) updateStreaming(nowMs);
     if (!lastStepMs_) lastStepMs_ = nowMs;
     if (nowMs < lastStepMs_) lastStepMs_ = nowMs;   // a clock reset must not stall the world
     uint32_t steps = 0;
@@ -1288,6 +1494,8 @@ void World::syncProfileFromEntity(int index) {
     p.powerType = e->powerType;
     p.x = e->x; p.y = e->y; p.z = e->z; p.o = e->o;
     p.money = e->money;
+    if (index == 0 && zoneId_) p.zoneId = zoneId_;
+    if (index == 0) p.mapId = mapId_;
     p.used = true;
 }
 

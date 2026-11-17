@@ -40,13 +40,26 @@ merged dump. Column names are matched through the profile adapter (see `adapters
 both the CamelCase Vanilla schema and the lower_snake_case Turtle schema, including
 `tw_world_`-prefixed table names. Missing columns are reported with the default they trigger.
 
+For SQL input the exporter writes **W3DO v3** by default: global catalogs plus indexed region
+blocks (`RIDX`/`SPWN`). `--pack-version 2` is available for legacy packs, and `--region-tiles N`
+sets the region edge (default 2 tiles = 1066 yd). The runtime reads only global catalogs and the
+near region ring; it never loads the whole world.
+
+`w3doffline --stream-walk [steps] PACK` prints the measured global/cache/active memory, SD read
+times and streaming update times. `--stream-state PACK` checks that a killed/looted creature keeps
+its state across region eviction. See `docs/WORLD_STREAMING_MEASUREMENTS.md`.
+
 SQL parsing uses `sqlglot` for quoted strings, semicolons and positional `INSERT ... VALUES` from
 MariaDB dumps (`python -m pip install -r tools/offline_data/requirements.txt`). Without it the
 exporter falls back to a simpler parser that handles only elementary dumps.
 
-`--tiles` also scopes creature templates, loot, items and quests to the selected spawns, because a
-whole merged world exceeds the 3DS loader caps (4 096 creatures, 8 192 items, 4 096 loot tables,
-16 384 spawns, 2 048 quests). Use it for every pack intended for the console.
+`--tiles` still works for v2 packs and for small v3 test slices, because a v2 whole-world pack
+exceeds the old loader caps. v3 does not need it: spawns are read from the region index.
+
+For cross-map play use `--pack-version 3 --all-maps --map 0`: one pack contains the global
+catalogs and the region blocks of every map, and `areatrigger_teleport` supplies
+`SMSG_TRANSFER_PENDING`/`SMSG_NEW_WORLD` destinations. The client still needs `mapN.w3dp` asset
+packs for the destination maps.
 
 The generated import reports are `vanilla_import_report.txt` and `turtle_import_report.txt` at the
 repository root.

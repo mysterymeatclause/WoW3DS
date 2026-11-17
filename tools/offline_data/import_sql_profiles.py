@@ -31,6 +31,7 @@ EXPORT_TABLES = (
     "item_template",
     "creature_questrelation",
     "quest_template",
+    "areatrigger_teleport",
 )
 
 # Upstream world dumps include this table, which contains player-chosen names. It is not

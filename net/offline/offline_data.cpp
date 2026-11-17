@@ -13,12 +13,13 @@ namespace offline {
 
 namespace {
 
-constexpr uint32_t kMaxCreatures = 4096;
-constexpr uint32_t kMaxSpawns = 16384;
-constexpr uint32_t kMaxLootTables = 4096;
-constexpr uint32_t kMaxItems = 8192;
+constexpr uint32_t kMaxCreatures = 65536;   // global catalog (v3); v2 packs are usually far smaller
+constexpr uint32_t kMaxSpawns = 16384;      // legacy v2 whole-file spawn list
+constexpr uint32_t kMaxLootTables = 65536;  // global catalog
+constexpr uint32_t kMaxItems = 131072;      // global catalog
 constexpr uint32_t kMaxSpells = 2048;
-constexpr uint32_t kMaxQuests = 2048;
+constexpr uint32_t kMaxQuests = 65536;      // global catalog
+constexpr uint32_t kMaxLootItems = 4096;    // per loot table; vanilla table 1 has 277, Turtle 947
 constexpr uint32_t kMaxString = 512;
 constexpr uint16_t kMaxSections = 64;
 
@@ -151,7 +152,7 @@ bool readLoot(Bin& b, WorldData& w, uint16_t ver) {
         t.moneyMin = b.u32();
         t.moneyMax = b.u32();
         uint16_t m = b.u16();
-        if (m > 64) return false;
+        if (m > kMaxLootItems) return false;
         for (uint16_t k = 0; k < m && !b.bad; ++k) {
             LootItem it;
             it.item = b.u32();
@@ -319,6 +320,32 @@ const ItemTemplate* WorldData::item(uint32_t entry) const {
         if (i.entry == entry) return &i;
     return nullptr;
 }
+bool readTeleports(Bin& b, WorldData& w) {
+    uint32_t n = b.u32();
+    if (b.bad || n > 65536) return false;
+    w.teleports.clear();
+    w.teleports.reserve(n);
+    for (uint32_t i = 0; i < n && !b.bad; ++i) {
+        AreaTriggerTeleport t;
+        t.id = b.u32();
+        t.targetMap = b.u32();
+        t.x = b.f32(); t.y = b.f32(); t.z = b.f32(); t.o = b.f32();
+        t.requiredLevel = b.u16();
+        b.u16();
+        t.requiredItem = b.u32();
+        t.requiredItem2 = b.u32();
+        t.requiredQuestDone = b.u32();
+        w.teleports.push_back(t);
+    }
+    return !b.bad;
+}
+
+const AreaTriggerTeleport* WorldData::teleport(uint32_t triggerId) const {
+    for (const AreaTriggerTeleport& t : teleports)
+        if (t.id == triggerId) return &t;
+    return nullptr;
+}
+
 const SpellDef* WorldData::spell(uint32_t id) const {
     for (const SpellDef& s : spells)
         if (s.id == id) return &s;
@@ -408,8 +435,12 @@ bool loadWorldDataBuffer(const uint8_t* data, size_t size, WorldData& out, std::
     const uint32_t magic = h.u32();
     if (magic != fourcc("W3DO")) { err = "not an offline world pack (bad magic)"; return false; }
     const uint16_t version = h.u16();
+    if (version == 3) {
+        err = "v3 packs must be opened with loadWorldData (streamed regions)";
+        return false;
+    }
     if (version < 1 || version > kWorldDataVersion) {
-        err = "unsupported offline pack version " + std::to_string(version) + " (this build reads versions 1 and 2)";
+        err = "unsupported offline pack version " + std::to_string(version) + " (this build reads versions 1..3)";
         return false;
     }
     h.u16();   // flags, reserved
@@ -465,17 +496,115 @@ bool loadWorldDataBuffer(const uint8_t* data, size_t size, WorldData& out, std::
     return true;
 }
 
+bool parseWorldSection(uint32_t tag, const uint8_t* data, size_t size, WorldData& out, std::string& err) {
+    Bin b(data, size);
+    bool ok = true;
+    switch (tag) {
+        case fourcc("META"): ok = readMeta(b, out); break;
+        case fourcc("INFO"): ok = readInfo(b, out); break;
+        case fourcc("CREA"): ok = readCreatures(b, out); break;
+        case fourcc("LOOT"): ok = readLoot(b, out, 2); break;
+        case fourcc("ITEM"): ok = readItems(b, out, 2); break;
+        case fourcc("SPEL"): ok = readSpells(b, out); break;
+        case fourcc("QUES"): ok = readQuests(b, out); break;
+        case fourcc("BOTS"): ok = readBots(b, out); break;
+        case fourcc("HOST"): ok = readHostility(b, out); break;
+        case fourcc("ATRP"): ok = readTeleports(b, out); break;
+        default: return true;
+    }
+    if (!ok || b.bad) {
+        char tagText[5] = {(char)(tag & 0xFF), (char)((tag >> 8) & 0xFF),
+                           (char)((tag >> 16) & 0xFF), (char)((tag >> 24) & 0xFF), 0};
+        err = std::string("malformed v3 global section ") + tagText;
+        return false;
+    }
+    return true;
+}
+
+bool parseRegionIndex(const uint8_t* data, size_t size, uint32_t spwnSize, WorldData& out, std::string& err) {
+    Bin b(data, size);
+    const uint32_t version = b.u32();
+    const uint32_t regionTiles = b.u32();
+    const uint32_t mapId = b.u32();
+    const uint32_t count = b.u32();
+    if (b.bad || (version != 1 && version != 2) || regionTiles == 0 || regionTiles > 64 || count == 0 || count > 4096) {
+        err = "bad RIDX header";
+        return false;
+    }
+    out.regionTiles = regionTiles;
+    out.mapId = mapId;
+    out.regions.clear();
+    out.regions.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        RegionInfo r;
+        r.id = b.u32();
+        r.mapId = (version >= 2) ? b.u32() : mapId;
+        r.zoneId = b.u32();
+        r.tx0 = b.u16(); r.ty0 = b.u16(); r.tx1 = b.u16(); r.ty1 = b.u16();
+        r.minX = b.f32(); r.minY = b.f32(); r.maxX = b.f32(); r.maxY = b.f32();
+        r.spawnCount = b.u32();
+        r.bodyOffset = b.u32();
+        r.bodySize = b.u32();
+        r.codec = b.u8();
+        b.u8(); b.u8(); b.u8();
+        if (b.bad || r.codec > 1 || r.bodyOffset > spwnSize || r.bodySize > spwnSize - r.bodyOffset) {
+            err = "region index points outside SPWN";
+            return false;
+        }
+        out.regions.push_back(r);
+    }
+    if (b.bad) { err = "truncated RIDX"; return false; }
+    return true;
+}
+
+size_t WorldData::memoryBytes() const {
+    size_t bytes = sizeof(*this);
+    bytes += creatures.capacity() * sizeof(CreatureTemplate);
+    for (const CreatureTemplate& c : creatures) bytes += c.name.capacity() + c.subname.capacity();
+    bytes += spawns.capacity() * sizeof(Spawn);
+    bytes += regions.capacity() * sizeof(RegionInfo);
+    bytes += loot.capacity() * sizeof(LootTable);
+    for (const LootTable& l : loot) bytes += l.items.capacity() * sizeof(LootItem);
+    bytes += items.capacity() * sizeof(ItemTemplate);
+    for (const ItemTemplate& i : items) bytes += i.name.capacity() + i.description.capacity();
+    bytes += spells.capacity() * sizeof(SpellDef);
+    for (const SpellDef& s : spells) bytes += s.name.capacity();
+    bytes += quests.capacity() * sizeof(QuestDef);
+    for (const QuestDef& q : quests)
+        bytes += q.title.capacity() + q.details.capacity() + q.completion.capacity() +
+                 q.objective.text.capacity();
+    bytes += hostility.capacity() * sizeof(HostilePair);
+    if (pack) bytes += pack->residentBytes();
+    return bytes;
+}
+
 bool loadWorldData(const char* path, WorldData& out, std::string& err) {
     FILE* f = fopen(path, "rb");
     if (!f) { err = std::string("cannot open ") + path; return false; }
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); err = "seek failed"; return false; }
-    const long len = ftell(f);
-    if (len <= 0 || (unsigned long)len > kWorldDataMaxBytes) { fclose(f); err = "offline pack has an impossible size"; return false; }
-    Bytes buf((size_t)len);
-    rewind(f);
-    const size_t got = fread(buf.data(), 1, buf.size(), f);
+    uint8_t head[12] = {};
+    const size_t got = fread(head, 1, sizeof head, f);
     fclose(f);
-    if (got != buf.size()) { err = "short read"; return false; }
+    if (got != sizeof head) { err = "offline pack is empty or truncated"; return false; }
+    const uint32_t magic = (uint32_t)head[0] | ((uint32_t)head[1] << 8) |
+                           ((uint32_t)head[2] << 16) | ((uint32_t)head[3] << 24);
+    const uint16_t version = (uint16_t)head[4] | ((uint16_t)head[5] << 8);
+    if (magic != fourcc("W3DO")) { err = "not an offline world pack (bad magic)"; return false; }
+    if (version >= 3) {
+        auto pack = std::make_shared<WorldPack>();
+        if (!pack->open(path, out, err)) return false;
+        out.pack = pack;
+        return true;
+    }
+    FILE* g = fopen(path, "rb");
+    if (!g) { err = std::string("cannot open ") + path; return false; }
+    if (fseek(g, 0, SEEK_END) != 0) { fclose(g); err = "seek failed"; return false; }
+    const long len = ftell(g);
+    if (len <= 0 || (unsigned long)len > kWorldDataMaxBytes) { fclose(g); err = "offline pack has an impossible size"; return false; }
+    Bytes buf((size_t)len);
+    rewind(g);
+    const size_t n = fread(buf.data(), 1, buf.size(), g);
+    fclose(g);
+    if (n != buf.size()) { err = "short read"; return false; }
     return loadWorldDataBuffer(buf.data(), buf.size(), out, err);
 }
 

@@ -381,12 +381,24 @@ bool LoginFlow::startOffline() {
         loaded = w3n::offline::buildSampleWorldData(offlineData_);
         if (!loaded) err = "the built-in offline sample is invalid";
     } else {
-        err = std::string("Turtle world pack missing: export a Turtle-labelled W3DO v2 to ") + paths.worldPack +
+        err = std::string("Turtle world pack missing: export a Turtle-labelled W3DO v3 to ") + paths.worldPack +
               " (a Turtle profile never falls back to the Vanilla sample)";
     }
-    offlineTrace("startOffline: pack=%d source=%s creatures=%u spawns=%u err=%s", loaded ? 1 : 0,
+    uint32_t packSpawns = (uint32_t)offlineData_.spawns.size();
+    if (offlineData_.streamed) {
+        packSpawns = 0;
+        for (const w3n::offline::RegionInfo& region : offlineData_.regions) packSpawns += region.spawnCount;
+    }
+    offlineTrace("startOffline: pack=%d source=%s creatures=%u spawns=%u regions=%u err=%s", loaded ? 1 : 0,
                  packUsed ? packUsed : "none", (unsigned)offlineData_.creatures.size(),
-                 (unsigned)offlineData_.spawns.size(), err.c_str());
+                 packSpawns, (unsigned)offlineData_.regions.size(), err.c_str());
+    if (loaded && offlineData_.pack) {
+        const auto& ps = offlineData_.pack->stats();
+        offlineTrace("stream: global=%lluB index=%lluB open=%uus mem=%zuB regions=%u/%u cache=%uB",
+                     (unsigned long long)ps.globalBytes, (unsigned long long)ps.indexBytes,
+                     ps.openUs, offlineData_.memoryBytes(), ps.residentRegions,
+                     ps.regionsInPack, ps.residentBytes);
+    }
     if (!loaded) {
         message(std::string(tr("Cannot open the offline world: ", "Не удалось открыть офлайн-мир: ")) + err);
         phase_ = Phase::Offline;

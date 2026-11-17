@@ -47,7 +47,7 @@ from adapters import AdapterError, get_adapter
 
 MAGIC = b"W3DO"
 VERSION = 3
-TAGS = ("META", "INFO", "CREA", "SPWN", "RIDX", "LOOT", "ITEM", "SPEL", "QUES", "BOTS", "HOST")
+TAGS = ("META", "INFO", "CREA", "SPWN", "RIDX", "LOOT", "ITEM", "SPEL", "QUES", "BOTS", "HOST", "ATRP")
 
 
 # --------------------------------------------------------------------------- binary writer
@@ -430,6 +430,7 @@ def split_sql_values(text):
 WANTED_SQL_TABLES = {
     "creature_template", "creature", "creature_loot_template", "item_template",
     "creature_questrelation", "quest_template", "reference_loot_template",
+    "areatrigger_teleport",
 }
 
 # The player's starting weapon/shirt and the four companions' fixed loadout are referenced by
@@ -677,7 +678,7 @@ def get(row, *names, default=None):
     return default
 
 
-def build_from_sql(tables, map_id, bounds, report):
+def build_from_sql(tables, map_id, bounds, report, all_maps=False, streaming=False):
     sec = {}
     creatures = tables.get("creature_template", [])
     spawns = tables.get("creature", [])
@@ -685,6 +686,18 @@ def build_from_sql(tables, map_id, bounds, report):
     items = tables.get("item_template", [])
     questrel = tables.get("creature_questrelation", [])
     quests = tables.get("quest_template", [])
+
+    # Creatures whose loot table is made only of reference rows cannot be rolled yet. Do not write
+    # a loot id that the pack cannot resolve; the report keeps the reference-loot count.
+    loot_ids = {}
+    for row in loot:
+        entry = int(get(row, "entry", "lootid", default=0) or 0)
+        if not entry:
+            continue
+        mn = int(get(row, "mincountOrRef", "mincount", default=1) or 1)
+        loot_ids[entry] = loot_ids.get(entry, False) or mn >= 0
+    reference_only_loot = {entry for entry, usable in loot_ids.items() if not usable}
+    missing_loot_ids = 0
 
     # A full world is far larger than the 3DS loader caps. When a tile rectangle is requested,
     # keep only the templates, loot, items and quests reachable from those spawns. The source
@@ -800,9 +813,17 @@ def build_from_sql(tables, map_id, bounds, report):
             hp = int(get(row, "maxhealth", "health_max", "MaxLevelHealth", default=100) or 100)
         mana = int(get(row, "minmana", "mana_min", "MinLevelMana", default=0) or 0)
         dmg_min = int(float(get(row, "mindmg", "dmg_min", "MinMeleeDmg", default=2) or 2))
-        dmg_max = int(float(get(row, "maxdmg", "dmg_max", "MaxMeleeDmg", default=4) or 4))
+        dmg_max = int(math.ceil(float(get(row, "maxdmg", "dmg_max", "MaxMeleeDmg", default=4) or 4)))
+        if dmg_max < dmg_min:
+            dmg_max = dmg_min
+        creature_loot = int(get(row, "lootid", "loot_id", "LootId", default=0) or 0)
+        if creature_loot and creature_loot not in loot_ids:
+            creature_loot = 0
+            missing_loot_ids += 1
+        if creature_loot in reference_only_loot:
+            creature_loot = 0
         templates.append(dict(
-            entry=entry, name=str(get(row, "name", default=f"Creature {entry}")),
+            entry=entry, name=str(get(row, "name", default=f"Creature {entry}") or f"Creature {entry}"),
             subname=str(get(row, "subname", default="") or ""),
             display=int(get(row, "display_id1", "displayid", "modelid1", "ModelId1", default=0) or 0),
             minlvl=mn, maxlvl=mx,
@@ -819,9 +840,11 @@ def build_from_sql(tables, map_id, bounds, report):
             speed=float(get(row, "speed_run", "SpeedRun", default=1.14286) or 1.14286) * 7.0,
             aggro=float(get(row, "aggro_range", "detection_range", "DetectionRange", default=12.0) or 12.0),
             reach=1.5, bound=0.5,
-            loot=int(get(row, "lootid", "loot_id", "LootId", default=0) or 0),
+            loot=creature_loot,
             abilities=[]))
     known_creatures = {t["entry"] for t in templates}
+    if missing_loot_ids:
+        report["warn"].append(f"{missing_loot_ids} creature templates had a loot id with no table; loot cleared")
     cb = Bin()
     cb.u32(len(templates))
     for t in templates:
@@ -834,19 +857,21 @@ def build_from_sql(tables, map_id, bounds, report):
     sec["CREA"] = cb.b
 
     # ---- spawns (optionally clipped to a tile rectangle: 64 tiles per continent)
-    sp_rows = []
+    sp_rows = []                 # legacy v2 list: the start map only
+    spawn_records = []           # v3: every selected map, with its map id
     synthetic_guids = 0
     for row in spawns:
         entry = int(get(row, "id", "entry", default=0) or 0)
         if entry not in known_creatures:
             report["warn"].append(f"spawn references unknown creature template {entry}")
             continue
+        row_map = int(get(row, "map", "Map", default=map_id) or map_id)
+        if not all_maps and row_map != map_id:
+            continue
         x = float(get(row, "position_x", "pos_x", default=0) or 0)
         y = float(get(row, "position_y", "pos_y", default=0) or 0)
         z = float(get(row, "position_z", "pos_z", default=0) or 0)
         o = float(get(row, "orientation", default=0) or 0)
-        if int(get(row, "map", "Map", default=map_id) or map_id) != map_id:
-            continue
         if bounds:
             tx = 32.0 - y / 533.3333
             ty = 32.0 - x / 533.3333
@@ -855,17 +880,21 @@ def build_from_sql(tables, map_id, bounds, report):
         respawn = int(get(row, "spawntimesecs", "spawntimesecsmin", "spawntime", default=25) or 25) * 1000
         guid = int(get(row, "guid", "Guid", default=0) or 0)
         if not guid:
-            guid = 0x40000000 | (len(sp_rows) + 1)
+            guid = 0x40000000 | (len(spawn_records) + 1)
             synthetic_guids += 1
-        sp_rows.append((guid, entry, x, y, z, o, max(5000, respawn)))
+        rec = (guid, entry, row_map, x, y, z, o, max(5000, respawn))
+        spawn_records.append(rec)
+        if row_map == map_id:
+            sp_rows.append(rec)
     if synthetic_guids:
         report["warn"].append(f"{synthetic_guids} spawns had no guid; stable synthetic ids were used")
     spb = Bin()
     spb.u32(len(sp_rows))
-    for (_guid, entry, x, y, z, o, respawn) in sp_rows:
+    for (_guid, entry, _map, x, y, z, o, respawn) in sp_rows:
         spb.u32(entry); spb.f32(x); spb.f32(y); spb.f32(z); spb.f32(o); spb.u32(respawn); spb.u8(0)
     sec["SPWN"] = spb.b
-    report["spawn_records"] = sp_rows
+    report["spawn_records"] = spawn_records
+    report["spawn_count_all_maps"] = len(spawn_records)
 
     # ---- loot tables
     by_table = {}
@@ -918,10 +947,15 @@ def build_from_sql(tables, map_id, bounds, report):
         req_creature = int(get(row, "ReqCreatureOrGOId1", "req_creature_or_go_id1", default=0) or 0)
         req_item = int(get(row, "ReqItemId1", "req_item_id1", default=0) or 0)
         if req_creature:
-            kind, target = 0, abs(req_creature)
+            target = abs(req_creature)
+            if target not in known_creatures:
+                report["warn"].append(f"quest {qid}: target {target} is not a creature template; skipped")
+                continue
+            kind = 0
             text = str(get(row, "ObjectiveText1", default="") or "slain")
         elif req_item:
-            kind, target = 1, req_item
+            target = req_item
+            kind = 1
             text = str(get(row, "ObjectiveText1", default="") or "collected")
         else:
             continue
@@ -953,7 +987,11 @@ def build_from_sql(tables, map_id, bounds, report):
     # ---- spells: the documented supported subset (same ids as the sample)
     sample = build_sample()
     sec["SPEL"] = sample["SPEL"]
-    sec["BOTS"] = sample["BOTS"]
+    sec["BOTS"] = retarget_bots(sample["BOTS"], {i["entry"] for i in item_rows})
+    sec["ATRP"] = build_teleports(tables)
+    report["teleports"] = len(tables.get("areatrigger_teleport", []))
+    report["teleport_maps"] = sorted({int(get(r, "target_map", default=0) or 0)
+                                      for r in tables.get("areatrigger_teleport", [])})
 
     # ---- info from the spawn point
     spawn_x = spawn_y = spawn_z = 0.0
@@ -963,21 +1001,96 @@ def build_from_sql(tables, map_id, bounds, report):
     info = Bin()
     info.u32(map_id); info.u32(0)
     info.f32(spawn_x); info.f32(spawn_y); info.f32(spawn_z); info.f32(spawn_o)
-    info.s(f"map {map_id}, {len(sp_rows)} spawns")
+    info.s(f"map {map_id}, {len(spawn_records)} spawns")
     sec["INFO"] = info.b
     sec["HOST"] = build_sample()["HOST"]
     report["counts"] = dict(items=len(item_rows), creatures=len(templates), spawns=len(sp_rows),
                             loot=len(by_table), quests=len(qrows))
     report["caps"] = dict(creatures=4096, spawns=16384, loot=4096, items=8192, quests=2048)
-    for name in ("creatures", "spawns", "loot", "items", "quests"):
-        if report["counts"][name] > report["caps"][name]:
-            report["warn"].append(
-                f"pack {name} {report['counts'][name]} exceeds loader cap {report['caps'][name]}; "
-                "use --tiles to export a loadable zone subset")
+    if not streaming:
+        for name in ("creatures", "spawns", "loot", "items", "quests"):
+            if report["counts"][name] > report["caps"][name]:
+                report["warn"].append(
+                    f"pack {name} {report['counts'][name]} exceeds loader cap {report['caps'][name]}; "
+                    "use --tiles to export a loadable zone subset")
     return sec
 
 
+def retarget_bots(bots, item_entries):
+    """Keep the fixed PartyBot templates but clear equipment the real item catalog does not contain.
+
+    The sample pack's item ids are not all present in classicdb/Turtle. Leaving them in produced
+    validation errors and unresolved gear; zero means "no item", never an invented template.
+    """
+    data = bytes(bots)
+    pos = 0
+    def u8():
+        nonlocal pos
+        v = data[pos]; pos += 1; return v
+    def u16():
+        nonlocal pos
+        v = struct.unpack_from("<H", data, pos)[0]; pos += 2; return v
+    def u32():
+        nonlocal pos
+        v = struct.unpack_from("<I", data, pos)[0]; pos += 4; return v
+    def f32():
+        nonlocal pos
+        v = struct.unpack_from("<f", data, pos)[0]; pos += 4; return v
+    def string():
+        nonlocal pos
+        n = u16(); s = data[pos:pos + n]; pos += n; return s
+    out = Bin()
+    count = u8(); out.u8(count)
+    for _ in range(count):
+        nm = string(); out.s(nm.decode("utf-8", "replace"))
+        for _k in range(8):          # race, class, gender, skin, face, hair style, hair colour, facial hair
+            out.u8(u8())
+        out.u8(u8())                 # role
+        out.u16(u16())               # level
+        out.u32(u32()); out.u32(u32())  # hp, power
+        out.u8(u8())                 # power type
+        out.u32(u32())               # display id
+        spell_count = u8(); out.u8(spell_count)
+        spells = [u32() for _x in range(spell_count)]
+        for s in spells:
+            out.u32(s)
+        eq = [u32() for _x in range(19)]
+        for e in eq:
+            out.u32(e if e in item_entries else 0)
+        out.f32(f32())
+    return bytes(out.b)
+
+
 # --------------------------------------------------------------------------- v3 regions
+def build_teleports(tables):
+    """AreaTrigger teleports: id -> target map/position, used by CMSG_AREATRIGGER."""
+    by_id = {}
+    for row in tables.get("areatrigger_teleport", []):
+        tid = int(get(row, "id", default=0) or 0)
+        target = int(get(row, "target_map", default=0) or 0)
+        if not tid:
+            continue
+        by_id[tid] = dict(
+            id=tid, map=target,
+            x=float(get(row, "target_position_x", default=0) or 0),
+            y=float(get(row, "target_position_y", default=0) or 0),
+            z=float(get(row, "target_position_z", default=0) or 0),
+            o=float(get(row, "target_orientation", default=0) or 0),
+            level=int(get(row, "required_level", default=0) or 0),
+            item=int(get(row, "required_item", default=0) or 0),
+            item2=int(get(row, "required_item2", default=0) or 0),
+            quest=int(get(row, "required_quest_done", default=0) or 0))
+    b = Bin()
+    b.u32(len(by_id))
+    for tid in sorted(by_id):
+        t = by_id[tid]
+        b.u32(t["id"]); b.u32(t["map"])
+        b.f32(t["x"]); b.f32(t["y"]); b.f32(t["z"]); b.f32(t["o"])
+        b.u16(t["level"]); b.u16(0)
+        b.u32(t["item"]); b.u32(t["item2"]); b.u32(t["quest"])
+    return bytes(b.b)
+
+
 def _spawn_tile(x, y):
     tx = int(math.floor(32.0 - y / 533.3333))
     ty = int(math.floor(32.0 - x / 533.3333))
@@ -1012,32 +1125,35 @@ def build_region_pack(tables, spawn_records, map_id, region_tiles, zone_override
     region_tiles = max(1, min(64, int(region_tiles)))
     by_entry = _entry_zone_map(tables)
     groups = {}
-    for (guid, entry, x, y, z, o, respawn) in spawn_records:
+    for (guid, entry, mp, x, y, z, o, respawn) in spawn_records:
         tx, ty = _spawn_tile(x, y)
         rx, ry = tx // region_tiles, ty // region_tiles
-        groups.setdefault((rx, ry), []).append((guid, entry, x, y, z, o, respawn))
+        groups.setdefault((mp, rx, ry), []).append((guid, entry, mp, x, y, z, o, respawn))
 
     container = bytearray()
     index = Bin()
-    index.u32(1)                       # region index version
+    index.u32(2)                       # region index version 2: map id per region
     index.u32(region_tiles)
     index.u32(map_id)
     index.u32(len(groups))
     meta = []
-    for (rx, ry), rows in sorted(groups.items()):
+    for (mp, rx, ry), rows in sorted(groups.items()):
         rows.sort(key=lambda r: r[0])
         zones = {}
-        for (_g, entry, _x, _y, _z, _o, _r) in rows:
+        for (_g, entry, _mp, _x, _y, _z, _o, _r) in rows:
             for zone, count in by_entry.get(entry, {}).items():
                 zones[zone] = zones.get(zone, 0) + count
         zone_id = max(zones, key=lambda z: (zones[z], -z)) if zones else 0
-        override = zone_overrides.get(f"{rx},{ry}", zone_overrides.get(f"{rx}:{ry}"))
+        override = (zone_overrides.get(f"{mp}:{rx},{ry}") or
+                    zone_overrides.get(f"{mp}:{rx}:{ry}") or
+                    zone_overrides.get(f"{rx},{ry}") or
+                    zone_overrides.get(f"{rx}:{ry}"))
         if override is not None:
             zone_id = int(override)
 
         block = Bin()
         block.u32(len(rows))
-        for (guid, entry, x, y, z, o, respawn) in rows:
+        for (guid, entry, _mp, x, y, z, o, respawn) in rows:
             block.u32(guid); block.u32(entry)
             block.f32(x); block.f32(y); block.f32(z); block.f32(o)
             block.u32(respawn); block.u16(0); block.u16(0)
@@ -1052,13 +1168,13 @@ def build_region_pack(tables, spawn_records, map_id, region_tiles, zone_override
         max_y = (32.0 - tx0) * 533.3333
         min_x = (32.0 - (ty1 + 1)) * 533.3333
         max_x = (32.0 - ty0) * 533.3333
-        region_id = rx * 256 + ry
-        index.u32(region_id); index.u32(zone_id)
+        region_id = mp * 65536 + rx * 256 + ry
+        index.u32(region_id); index.u32(mp); index.u32(zone_id)
         index.u16(tx0); index.u16(ty0); index.u16(tx1); index.u16(ty1)
         index.f32(min_x); index.f32(min_y); index.f32(max_x); index.f32(max_y)
         index.u32(len(rows)); index.u32(offset); index.u32(len(stored))
         index.u8(1 if compress_regions else 0); index.u8(0); index.u8(0); index.u8(0)
-        meta.append(dict(id=region_id, rx=rx, ry=ry, zone=zone_id, tx0=tx0, ty0=ty0,
+        meta.append(dict(id=region_id, map=mp, rx=rx, ry=ry, zone=zone_id, tx0=tx0, ty0=ty0,
                          tx1=tx1, ty1=ty1, spawns=len(rows), bytes=len(stored),
                          min_x=min_x, min_y=min_y, max_x=max_x, max_y=max_y))
     report["regions"] = meta
@@ -1083,12 +1199,14 @@ def read_v3_spawns(sections, report=None):
         pos += 2
         return v
     version, region_tiles, map_id, count = u32(), u32(), u32(), u32()
-    if version != 1 or count > 4096:
+    if version not in (1, 2) or count > 4096:
         raise ValueError("bad RIDX header")
     out = []
     regions = []
     for _ in range(count):
-        rid, zone = u32(), u32()
+        rid = u32()
+        mp = u32() if version >= 2 else map_id
+        zone = u32()
         tx0, ty0, tx1, ty1 = u16(), u16(), u16(), u16()
         _minx, _miny, _maxx, _maxy = struct.unpack_from("<ffff", raw, pos); pos += 16
         spawn_count, off, size = u32(), u32(), u32()
@@ -1107,7 +1225,7 @@ def read_v3_spawns(sections, report=None):
             x, y, z, o = struct.unpack_from("<ffff", body, base + 8)
             respawn = struct.unpack_from("<I", body, base + 24)[0]
             out.append((entry, x, y, z, o, respawn))
-        regions.append(dict(id=rid, zone=zone, spawns=n, bytes=size, offset=off))
+        regions.append(dict(id=rid, map=mp, zone=zone, spawns=n, bytes=size, offset=off))
     if report is not None:
         report["regions"] = regions
         report["region_tiles"] = region_tiles
@@ -1289,9 +1407,16 @@ def write_report(path, report):
         lines.append(f"region: {report['region_filter']}")
     if report.get("region_count") is not None:
         lines.append(f"regions: {report['region_count']} blocks of {report.get('region_tiles', 0)} tiles, "
-                     f"{report.get('region_spawns', 0)} spawns, {report.get('region_zones', 0)} zone ids")
+                     f"{report.get('region_spawns', 0)} spawns, {report.get('region_zones', 0)} zone ids"
+                     + (f", {report['region_maps']} maps" if report.get("region_maps") else ""))
     if report.get("spawn_bytes") is not None:
         lines.append(f"region block bytes: {report['spawn_bytes']}")
+    if report.get("teleports") is not None:
+        lines.append(f"area-trigger teleports: {report['teleports']}")
+    if report.get("maps") is not None:
+        lines.append("spawn maps: " + ", ".join(str(m) for m in report["maps"]))
+    if report.get("teleport_maps") is not None:
+        lines.append("teleport target maps: " + ", ".join(str(m) for m in report["teleport_maps"]))
     lines.append("")
     lines.append(f"errors: {len(report['errors'])}")
     lines += ["  " + e for e in report["errors"][:200]]
@@ -1338,6 +1463,8 @@ def main():
                     help="W3DO version; default 3 for --sql, 2 for --sample")
     ap.add_argument("--region-tiles", type=int, default=2,
                     help="v3 region edge in terrain tiles (default 2, i.e. 1066 yd)")
+    ap.add_argument("--all-maps", action="store_true",
+                    help="v3: include spawns from every map (cross-map teleports); INFO starts at --map")
     ap.add_argument("--zone-map", metavar="FILE",
                     help="optional JSON map of region 'rx,ry' to zoneId overrides")
     args = ap.parse_args()
@@ -1381,7 +1508,24 @@ def main():
             ap.error("a Turtle-labelled sample is synthetic: pass --synthetic explicitly")
         sec = build_sample(args.profile, args.synthetic)
         report["counts"] = dict(creatures=5, spawns=11, items=12, spells=15, quests=1)
-        pack_version = 2
+        pack_version = args.pack_version or 2
+        if pack_version >= 3:
+            raw = bytes(sec["SPWN"])
+            n = struct.unpack_from("<I", raw, 0)[0]
+            records = []
+            for i in range(n):
+                base = 4 + i * 25
+                entry = struct.unpack_from("<I", raw, base)[0]
+                x, y, z, o = struct.unpack_from("<ffff", raw, base + 4)
+                respawn = struct.unpack_from("<I", raw, base + 20)[0]
+                records.append((i + 1, entry, args.map, x, y, z, o, respawn))
+            container, index, regions = build_region_pack({}, records, args.map, args.region_tiles,
+                                                           {}, args.compress, report)
+            sec["SPWN"] = container
+            sec["RIDX"] = index
+            report["region_count"] = len(regions)
+            report["region_spawns"] = sum(r["spawns"] for r in regions)
+            report["spawn_bytes"] = len(container)
     else:
         raw_tables = load_sql_tables(args.sql)
         if not raw_tables:
@@ -1395,7 +1539,7 @@ def main():
             if required not in tables:
                 report["warn"].append(f"table '{required}' not found: that section will be empty")
         report["schema_missing"] = adapter.validate_columns(tables)
-        sec = build_from_sql(tables, args.map, args.tiles, report)
+        sec = build_from_sql(tables, args.map, args.tiles, report, args.all_maps, pack_version >= 3)
         sec["META"] = meta_body(args.profile, adapter.source_family, args.revision)
         if pack_version >= 3:
             zone_overrides = {}
@@ -1412,6 +1556,9 @@ def main():
             report["region_spawns"] = sum(r["spawns"] for r in regions)
             report["spawn_bytes"] = len(container)
             report["region_zones"] = len({r["zone"] for r in regions if r["zone"]})
+            report["region_maps"] = len({r["map"] for r in regions})
+            report["maps"] = sorted({r["map"] for r in regions})
+            report["counts"]["spawns"] = len(spawn_records)
     write_pack(out, sec, compress=args.compress, version=pack_version,
                no_compress=("SPWN",) if pack_version >= 3 else ())
     version, back = read_pack(out)

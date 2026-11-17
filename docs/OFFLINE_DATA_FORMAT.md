@@ -39,6 +39,31 @@ offset  size  field
 * W3DO v1 is unlabelled Vanilla. A v2 pack without `META` is treated as legacy P6 data and is also
   accepted only as Vanilla; Turtle requires a `META.profileId = "turtle"` pack.
 
+### W3DO v3 - streamed regions
+
+Version 3 keeps the same header and section table but adds:
+
+* `RIDX` - a small region index (`regionTiles`, start `mapId`, count, and per region:
+  `id`, `mapId`, `zoneId`, tile bounds, world bounds, spawn count, `SPWN` offset/size, codec);
+* `SPWN` - a container of independent per-region blocks. Each block is either raw or zlib:
+  `u32 count`, then 32 bytes per spawn: `guid, entry, x, y, z, o, respawnMs, elite, pad`.
+* `ATRP` - area-trigger teleports: `id -> targetMap, x, y, z, o, requiredLevel, requiredItem,
+  requiredItem2, requiredQuestDone`. `CMSG_AREATRIGGER` is answered with
+  `SMSG_TRANSFER_PENDING` + `SMSG_NEW_WORLD`; the client swaps `mapN.w3dp` itself.
+* Global catalogs (`CREA`, `ITEM`, `LOOT`, `SPEL`, `QUES`, `BOTS`, `HOST`) remain in the file and
+  are parsed once. `--all-maps` puts every map's spawn regions in the same pack, so crossing a
+  continent does not reload the catalogs.
+
+The loader reads only the header, section table, global sections and `RIDX` at startup. It seeks to
+`SPWN + region offset` when a region is needed and keeps a bounded LRU cache. `SPWN` itself is never
+inflated as a whole, so spawn blocks can be split and compressed individually.
+
+`WorldData.spawns` is empty for v3; `WorldData.regions` and `WorldData.pack` are used instead.
+`WorldData.streamed` is true. v1/v2 packs keep the old whole-file `SPWN` list and are still read.
+
+The region `zoneId` is a server-side fallback derived from the zones of quests given by creatures in
+that region; the client's exact zone still comes from `areas_<map>.bin`.
+
 ### `META` - profile and source identity (v2)
 
 ```
@@ -71,6 +96,11 @@ pack fails before character selection and never falls back to the Vanilla sample
 | `SPEL` | 2 048 definitions |
 | `QUES` | 2 048 quests |
 | `BOTS` | exactly 4 |
+
+For v3 packs the whole-world caps are not used for spawns: `SPWN` is a region container and each
+region block has its own count. The global catalog bounds are 65,536 creatures/quests/loot tables,
+131,072 items and 4,096 loot entries per table; the 16,384 row above is the legacy v2 whole-list
+guard. These bounds are still checked by the loader.
 
 ---
 

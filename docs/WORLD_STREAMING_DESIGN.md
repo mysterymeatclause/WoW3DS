@@ -1,7 +1,8 @@
 # Streaming world architecture (offline WoW3DS)
 
-Status: design accepted for implementation. It extends the offline `.w3do` world format without
-changing `.w3dp` assets, `OfflineSession` packet flow, PartyBots, W3NN/GRU or the save profile.
+Status: implemented in the isolated `world-streaming` worktree/branch (commits `04c580f`..`456a8f5`).
+Cross-map `.w3dp` switching now works through `ATRP` + `SMSG_TRANSFER_PENDING`/`SMSG_NEW_WORLD`; each
+destination map still needs its converted `mapN.w3dp` asset pack.
 
 ## 1. Goals and non-goals
 
@@ -25,6 +26,25 @@ Non-goals in this stage:
 The header stays `"W3DO"`, `u16 version = 3`, `u16 flags`, `u32 sectionCount`, followed by the same
 16-byte section entries `(tag, offset, size, codec)`.
 
+### ATRP - area-trigger teleports (v3)
+
+```
+u32 count
+per trigger:
+  u32 id
+  u32 targetMap
+  f32 x, y, z, o
+  u16 requiredLevel
+  u16 pad
+  u32 requiredItem, requiredItem2, requiredQuestDone
+```
+
+The client already detects the trigger volume from `areatriggers.txt` and sends
+`CMSG_AREATRIGGER`. The offline server looks the id up in `ATRP` and answers with
+`SMSG_TRANSFER_PENDING` + `SMSG_NEW_WORLD`; the client's existing `ensureMap()` swaps the
+`mapN.w3dp` asset pack. One all-maps `.w3do` therefore carries the global catalogs and every map's
+region blocks, while the asset packs remain per map.
+
 ### Global sections (loaded once)
 
 | Tag | Content |
@@ -44,11 +64,13 @@ The header stays `"W3DO"`, `u16 version = 3`, `u16 flags`, `u32 sectionCount`, f
 `RIDX` body:
 
 ```
+u32 indexVersion = 2
 u32 regionTiles          // tiles per region edge, e.g. 2
-u32 mapId
+u32 startMapId
 u32 regionCount
 per region:
-  u32 id                 // rx * 256 + ry
+  u32 id                 // mapId * 65536 + rx * 256 + ry
+  u32 mapId
   u32 zoneId             // 0 = unknown; runtime keeps the previous zone
   u16 tileX0, tileY0, tileX1, tileY1
   f32 minX, minY, maxX, maxY
@@ -189,8 +211,12 @@ world-size limit: the world can be millions of spawns because only nearby region
   a region streams in/out.
 - The client's exact zone banner already uses `areas_<map>.bin`; the pack's zone id is the
   server-side fallback and save identity.
-- Cross-map transitions are a separate step: they require switching the `.w3dp` map pack. The v3
-  region index is already map-tagged so this can be added without changing the format.
+- Cross-map transitions are driven by `areatrigger_teleport` (`ATRP`): the server answers
+  `CMSG_AREATRIGGER` with `SMSG_TRANSFER_PENDING` + `SMSG_NEW_WORLD`, and the client swaps
+  `mapN.w3dp` through the existing `ensureMap()` path. The world pack can hold all maps
+  (`--all-maps`), so the global catalogs are not reloaded.
+- The client needs a converted `mapN.w3dp` for every destination map; this is an asset-pack
+  requirement, not a world-data limitation.
 
 ## 7. Memory and measurement
 

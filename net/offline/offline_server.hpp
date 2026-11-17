@@ -113,6 +113,7 @@ private:
     void handleItemAction(uint16_t op, const Bytes& data, uint32_t nowMs);
     // P6-I: quest givers, quest log and the vendor window.
     void handleNpc(uint16_t op, const Bytes& data, uint32_t nowMs);
+    void handleAreaTrigger(const Bytes& data, uint32_t nowMs);
     void sendQuestLog();
     void sendQuestQuery(uint32_t questId);
     const QuestDef* questDef(uint32_t id) const;
