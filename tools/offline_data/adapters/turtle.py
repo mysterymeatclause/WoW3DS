@@ -24,6 +24,7 @@ class TurtleAdapter(MangosAdapter):
         "creature_questrelation": ("creature_questrelation", "tw_world_creature_questrelation"),
         "quest_template": ("quest_template", "tw_world_quest_template"),
         "reference_loot_template": ("reference_loot_template", "tw_world_reference_loot_template"),
+        "areatrigger_teleport": ("areatrigger_teleport", "tw_world_areatrigger_teleport"),
     }
 
     def normalize(self, tables):

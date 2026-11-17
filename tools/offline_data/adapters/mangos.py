@@ -22,6 +22,7 @@ class MangosAdapter:
         "creature_questrelation": ("creature_questrelation",),
         "quest_template": ("quest_template",),
         "reference_loot_template": ("reference_loot_template",),
+        "areatrigger_teleport": ("areatrigger_teleport",),
     }
 
     REQUIRED = ("creature_template", "creature")
