@@ -167,10 +167,13 @@ Known incompatible or not-yet-exported data (reported, never substituted):
 3DS loader caps: creatures 4096, spawns 16384, loot tables 4096, items 8192, quests 2048.
 A whole-world pack exceeds these caps, so the exporter scopes templates, loot, items and
 quests to the requested --tiles rectangle. Full dumps remain available for later zoning.
+Runtime entity pool: 56 entities = player + 4 companions + 51 creatures. Only the first 51
+spawns in file order are instantiated; the rest stay loaded but do not appear. Spawns are
+not proximity-sorted yet, so a dense tile pack is thinned out rather than shown completely.
 
 test pack: vanilla_elwynn3.w3do
-  region: tiles 32.0 48.0 33.0 49.0: 288 spawns, 33 templates, 108 loot rows, 68 items, 23 quests
-  counts: creatures=33, spawns=288, items=68, spells=15, bots=4
+  region: tiles 32.0 48.0 33.0 49.0: 288 spawns, 33 templates, 108 loot rows, 73 items, 23 quests; exported 17 quests with objective 1
+  counts: creatures=33, spawns=288, items=73, spells=15, bots=4, quests=17
   errors: 0; warnings: 0
   reference loot rows skipped: 16
 

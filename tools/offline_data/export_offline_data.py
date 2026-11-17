@@ -429,6 +429,11 @@ WANTED_SQL_TABLES = {
     "creature_questrelation", "quest_template", "reference_loot_template",
 }
 
+# The player's starting weapon/shirt and the four companions' fixed loadout are referenced by
+# the BOTS section and by OfflineSession's starting profile. Keep their templates in every
+# tile-scoped pack, otherwise the runtime cannot resolve those equipment entries.
+SAMPLE_ITEM_ENTRIES = (25, 38, 2589, 750, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008)
+
 
 def _sql_statements(text):
     """Yield SQL statements, respecting quotes, backticks, comments and parentheses."""
@@ -715,6 +720,7 @@ def build_from_sql(tables, map_id, bounds, report):
                 scene_items.add(int(get(q, f"RewItemId{n}", f"rew_item_id{n}", default=0) or 0))
             for n in range(1, 7):
                 scene_items.add(int(get(q, f"RewChoiceItemId{n}", f"rew_choice_item_id{n}", default=0) or 0))
+        scene_items.update(SAMPLE_ITEM_ENTRIES)
         scene_items.discard(0)
         items = [i for i in items
                  if int(get(i, "entry", "Entry", default=0) or 0) in scene_items]
@@ -930,6 +936,8 @@ def build_from_sql(tables, map_id, bounds, report):
         for i in q["counts"]:
             qb.u16(i)
     sec["QUES"] = qb.b
+    if report.get("region_filter"):
+        report["region_filter"] += f"; exported {len(qrows)} quests with objective 1"
 
     # ---- spells: the documented supported subset (same ids as the sample)
     sample = build_sample()
@@ -1112,7 +1120,10 @@ def validate_sections(sec, report, version=2):
             if s not in spells:
                 report["errors"].append(f"BOTS {nm}: unknown spell {s}")
 
+    previous_counts = report.get("counts") or {}
     report["counts"] = dict(creatures=len(creatures), spawns=spawns, items=len(items), spells=len(spells), bots=nb)
+    if "quests" in previous_counts:
+        report["counts"]["quests"] = previous_counts["quests"]
 
 
 def write_report(path, report):

@@ -213,6 +213,9 @@ def build_report(name, spec, counts, schema, export):
     add("3DS loader caps: creatures 4096, spawns 16384, loot tables 4096, items 8192, quests 2048.")
     add("A whole-world pack exceeds these caps, so the exporter scopes templates, loot, items and")
     add("quests to the requested --tiles rectangle. Full dumps remain available for later zoning.")
+    add("Runtime entity pool: 56 entities = player + 4 companions + 51 creatures. Only the first 51")
+    add("spawns in file order are instantiated; the rest stay loaded but do not appear. Spawns are")
+    add("not proximity-sorted yet, so a dense tile pack is thinned out rather than shown completely.")
     if export:
         add("")
         add(f"test pack: {TEST_PACK[name].name.replace('.report.txt', '')}")
