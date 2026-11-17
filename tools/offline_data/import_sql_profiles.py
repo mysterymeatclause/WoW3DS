@@ -33,6 +33,10 @@ EXPORT_TABLES = (
     "quest_template",
 )
 
+# Upstream world dumps include this table, which contains player-chosen names. It is not
+# world data needed by the exporter, so it is dropped after the import and never dumped.
+PRIVATE_TABLES = ("reserved_name",)
+
 STAT_TABLES = (
     "creature_template",
     "creature",
@@ -177,6 +181,10 @@ def import_profile(client, args, name, spec, root):
             run_sql_file(client, args, db, path)
             if i % 25 == 0 or i == len(updates):
                 print(f"[{name}] update {i}/{len(updates)}")
+
+    for table in PRIVATE_TABLES:
+        query(client, args, f"DROP TABLE IF EXISTS {db}.{table};")
+    print(f"[{name}] dropped personal-data table(s): {', '.join(PRIVATE_TABLES)}")
 
     info = counts(client, args, spec)
     info["profile"] = name

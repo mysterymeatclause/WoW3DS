@@ -19,7 +19,8 @@ base dump(s): 1
   ClassicDB_1_7_z2684.sql
 world updates applied: 19 (1451_fire_effiy.sql .. 1472_wickman_festival.sql)
 engine: MariaDB 10.6.22
-world tables in schema: 122
+world tables in schema: 121
+personal data: reserved_name (player-chosen names) dropped after import; never dumped
 not imported: accounts, auth, characters, or any per-user data
 
 2. World row counts after all updates

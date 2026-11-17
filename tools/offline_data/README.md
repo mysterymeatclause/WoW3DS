@@ -32,7 +32,7 @@ python tools/offline_data/export_offline_data.py \
 `fetch_sources.py` checks out the exact commits in `sources.lock` rather than the branch head.
 `import_sql_profiles.py` creates the isolated `wow3ds_vanilla` / `wow3ds_turtle` schemas, applies
 all world updates, writes the full/subset dumps and records row/integrity counts. It never imports
-accounts, auth or character data.
+accounts, auth or character data, and it drops `reserved_name` (player names) before dumping.
 
 The exporter reads the six world tables (`creature_template`, `creature`,
 `creature_loot_template`, `item_template`, `creature_questrelation`, `quest_template`) from the

@@ -121,6 +121,7 @@ def build_report(name, spec, counts, schema, export):
         + (f" ({counts['update_first']} .. {counts['update_last']})" if counts["update_count"] else ""))
     add("engine: MariaDB 10.6.22")
     add("world tables in schema: " + str(counts["tables"]))
+    add("personal data: reserved_name (player-chosen names) dropped after import; never dumped")
     add("not imported: accounts, auth, characters, or any per-user data" if name == "vanilla"
         else "not imported: sql/database_updates/character, account/auth schemas, or any per-user data")
     add("")

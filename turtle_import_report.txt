@@ -19,7 +19,8 @@ base dump(s): 190
   ... 190 tw_world_*.sql files in total
 world updates applied: 155 (20260504194945_world.sql .. 20261105122508_world.sql)
 engine: MariaDB 10.6.22
-world tables in schema: 191
+world tables in schema: 190
+personal data: reserved_name (player-chosen names) dropped after import; never dumped
 not imported: sql/database_updates/character, account/auth schemas, or any per-user data
 
 2. World row counts after all updates
