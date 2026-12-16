@@ -85,6 +85,7 @@ void World::reset(uint32_t nowMs, uint32_t seed, const CharacterProfile& player,
     player_ = nullptr;
     for (Entity*& b : bots_) b = nullptr;
     botsEnabled_ = botsEnabled;
+    partyMask_ = 0x0F;
     seed_ = seed ? seed : 1;
     rng_.seed(seed_);
     now_ = lastStepMs_ = nowMs;
@@ -459,8 +460,10 @@ bool World::hostileTowards(const Entity& a, const Entity& b) const {
 
 int World::alivePartyMembers() const {
     int n = player_ && player_->alive() ? 1 : 0;
-    for (Entity* b : bots_)
-        if (b && b->alive()) ++n;
+    for (int i = 0; i < kMaxParty; ++i) {
+        const Entity* b = bots_[i];
+        if (b && b->alive() && companionInParty(i)) ++n;
+    }
     return n;
 }
 
@@ -470,7 +473,8 @@ int World::injuredPartyMembers(int belowPercent) const {
         return e && e->alive() && e->maxHp && (int)(e->hp * 100 / (int32_t)e->maxHp) < belowPercent;
     };
     if (hurt(player_)) ++n;
-    for (Entity* b : bots_) if (hurt(b)) ++n;
+    for (int i = 0; i < kMaxParty; ++i)
+        if (companionInParty(i) && hurt(bots_[i])) ++n;
     return n;
 }
 
@@ -481,7 +485,8 @@ float World::partyHealthFraction() const {
         hp += e->hp; max += e->maxHp;
     };
     add(player_);
-    for (Entity* b : bots_) add(b);
+    for (int i = 0; i < kMaxParty; ++i)
+        if (companionInParty(i)) add(bots_[i]);
     return max ? (float)hp / (float)max : 0.0f;
 }
 
@@ -494,7 +499,8 @@ float World::lowestPartyHealthFraction(uint64_t* who) const {
         if (f < best) { best = f; at = e->guid; }
     };
     add(player_);
-    for (Entity* b : bots_) add(b);
+    for (int i = 0; i < kMaxParty; ++i)
+        if (companionInParty(i)) add(bots_[i]);
     if (who) *who = at;
     return best;
 }
@@ -574,6 +580,7 @@ uint64_t World::highestThreatTarget(const Entity& e) const {
     for (uint8_t i = 0; i < e.threatCount; ++i) {
         const Entity* who = entity(e.threat[i].who);
         if (!who || !who->alive()) continue;
+        if (who->bot && !companionInParty(who->botIndex)) continue;
         if (e.threat[i].value > bestV) { bestV = e.threat[i].value; best = e.threat[i].who; }
     }
     return best;
@@ -586,6 +593,7 @@ void World::updateThreatDecay(uint32_t nowMs) {
         for (uint8_t i = 0; i < e.threatCount; ++i) {
             const Entity* who = entity(e.threat[i].who);
             if (!who || !who->alive() || dist2d(e.x, e.y, who->x, who->y) > 60.0f) continue;
+            if (who->bot && !companionInParty(who->botIndex)) continue;
             e.threat[out++] = e.threat[i];
         }
         e.threatCount = out;
@@ -625,6 +633,7 @@ void World::teleportTo(uint32_t mapId, float x, float y, float z, float o, uint3
     player_->victim = player_->target = 0;
     player_->castSpell = 0;
     for (int i = 0; i < kMaxParty; ++i) {
+        if (!companionInParty(i)) continue;
         Entity* b = bots_[(size_t)i];
         if (!b) continue;
         const float a = (float)i * 1.5708f + 1.2f;
@@ -1224,7 +1233,8 @@ void World::selectCreatureTarget(Entity& e, uint32_t nowMs) {
         if (d < bestD) { bestD = d; best = p; }
     };
     consider(player_);
-    for (Entity* b : bots_) consider(b);
+    for (int i = 0; i < kMaxParty; ++i)
+        if (companionInParty(i)) consider(bots_[i]);
     if (best) {
         e.victim = best->guid;
         e.target = best->guid;
@@ -1328,7 +1338,7 @@ void World::step(uint32_t nowMs) {
     // Verified party-combat transition. This is a World fact, not a model guess.
     bool inCombat = player_ && player_->victim != 0;
     for (int i = 0; i < kMaxParty && !inCombat; ++i)
-        if (bots_[i] && bots_[i]->alive() && bots_[i]->victim) inCombat = true;
+        if (companionInParty(i) && bots_[i] && bots_[i]->alive() && bots_[i]->victim) inCombat = true;
     if (inCombat != partyInCombat_) {
         partyInCombat_ = inCombat;
         aiEvent(inCombat ? AiCombatStarted : AiCombatEnded, player_, nullptr);
@@ -1357,6 +1367,13 @@ bool World::sendEmote(int botIndex, uint32_t emoteId, uint32_t nowMs) {
 // ---------------------------------------------------------------- bots helpers used by the director
 void World::tickBot(Entity& e, uint32_t nowMs) {
     if (!botsEnabled_ || !e.bot) return;
+    // A dismissed companion is a world entity but not a party member: it stays put and does not
+    // acquire targets, heal or follow. Inviting it back resumes the normal Director behaviour.
+    if (!companionInParty(e.botIndex)) {
+        e.victim = e.target = 0;
+        e.moving = false;
+        return;
+    }
     HumanMovementController::tick(*this, e, nowMs);
     if (e.recoveringUntilMs && nowMs < e.recoveringUntilMs) {
         // Retreat: fall back toward the player, away from the fight, while the recovery runs.
@@ -1397,7 +1414,79 @@ void World::setPartyCommand(int botIndex, uint8_t mode, uint32_t nowMs) {
 }
 
 void World::setAllPartyCommands(uint8_t mode, uint32_t nowMs) {
-    for (int i = 0; i < kMaxParty; ++i) setPartyCommand(i, mode, nowMs);
+    for (int i = 0; i < kMaxParty; ++i)
+        if (companionInParty(i)) setPartyCommand(i, mode, nowMs);
+}
+
+// ---------------------------------------------------------------- dynamic group membership
+void World::setPartyMask(uint8_t mask, uint32_t nowMs) {
+    for (int i = 0; i < kMaxParty; ++i) {
+        const bool want = (mask & (1u << i)) != 0;
+        if (want && !companionInParty(i)) inviteCompanion(i, nowMs);
+        else if (!want && companionInParty(i)) dismissCompanion(i, nowMs);
+    }
+}
+
+bool World::inviteCompanion(int botIndex, uint32_t nowMs) {
+    if (botIndex < 0 || botIndex >= kMaxParty) return false;
+    Entity* b = bot(botIndex);
+    if (!b) return false;
+    const bool added = !companionInParty(botIndex);
+    partyMask_ = (uint8_t)(partyMask_ | (1u << botIndex));
+    if (!added) return true;
+    // The whole point of the offline group is convenience: an invited companion is always
+    // available, regardless of distance or what it was doing while dismissed.
+    b->behavior = 1;               // defensive
+    b->tacticalMode = 1;           // assist
+    b->focusGuid = 0;
+    b->holdDps = false;
+    b->recoveringUntilMs = 0;
+    b->nextDecisionMs = nowMs;
+    b->victim = b->target = 0;
+    b->moving = false;
+    if (player_) {
+        const float a = (float)botIndex * 1.5708f + 1.2f;
+        const float tx = player_->x + std::cos(a) * 3.5f;
+        const float ty = player_->y + std::sin(a) * 3.5f;
+        if (dist2d(b->x, b->y, tx, ty) > 12.0f) {
+            setPosition(*b, tx, ty, player_->z, angleTo(tx, ty, player_->x, player_->y));
+            b->homeX = player_->x; b->homeY = player_->y; b->homeZ = player_->z; b->homeO = 0;
+        }
+    }
+    emit(SimEvent::Message, b->guid, 0, 0, 1);
+    aiEvent(AiCommand, player_, b, 1);
+    return true;
+}
+
+bool World::dismissCompanion(int botIndex, uint32_t nowMs) {
+    if (botIndex < 0 || botIndex >= kMaxParty) return false;
+    if (!companionInParty(botIndex)) return false;
+    partyMask_ = (uint8_t)(partyMask_ & ~(1u << botIndex));
+    Entity* b = bot(botIndex);
+    if (b) {
+        stopAttack(*b, nowMs);
+        cancelCast(*b, 0, nowMs);
+        b->behavior = 0;           // passive while out of the group
+        b->tacticalMode = 2;       // stay where it was dismissed
+        b->focusGuid = 0;
+        b->holdDps = false;
+        b->recoveringUntilMs = 0;
+        b->moving = false;
+        b->victim = b->target = 0;
+        b->homeX = b->x; b->homeY = b->y; b->homeZ = b->z; b->homeO = b->o;
+        // It is no longer part of the fight: creatures forget it and stop chasing it.
+        for (Entity& e : pool_) {
+            if (!e.used || e.objType != 3) continue;
+            uint8_t out = 0;
+            for (uint8_t i = 0; i < e.threatCount; ++i)
+                if (e.threat[i].who != b->guid) e.threat[out++] = e.threat[i];
+            e.threatCount = out;
+            if (e.victim == b->guid) { e.victim = e.target = 0; e.aiState = 0; }
+        }
+        emit(SimEvent::Message, b->guid, 0, 0, 2);
+    }
+    aiEvent(AiCommand, player_, b, 2);
+    return true;
 }
 
 // ---------------------------------------------------------------- resurrection

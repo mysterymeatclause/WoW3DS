@@ -69,6 +69,28 @@ std::string trimWords(std::string s) {
     return s;
 }
 
+// Greetings and thanks are simple social intents; the tiny character model tends to answer them
+// with a command acknowledgement from the corpus ("On it", "Understood"). These intents therefore
+// use the deterministic personality templates, and model output is accepted only when it actually
+// fits the intent. Generic chat/joke lines reject command acknowledgements as non-sequiturs.
+bool socialReplyFits(PartyIntent intent, const std::string& out, const std::string& playerText) {
+    if (out.size() < 2) return false;
+    const std::string low = lower(out);
+    if (low == lower(playerText)) return false;
+    if (intent == PartyIntent::Greet)
+        return any(low, {" hello", " hi ", " hey", "greet", "good to see", "welcome", "well met",
+                         "morning", "evening", "good day", "i am here", "at your service"});
+    if (intent == PartyIntent::Thanks)
+        return any(low, {" welcome", "glad", "anytime", "any time", "no problem", "pleasure",
+                         "honor", "that is what", "of course"});
+    static const char* kAcks[] = {"on it", "understood", "following", "holding", "assisting",
+                                  "right away", "moving with you", "ready when you are", "yes sir",
+                                  "as you say"};
+    for (const char* a : kAcks)
+        if (low.find(a) != std::string::npos) return false;
+    return true;
+}
+
 const char* kClass[4] = {"warrior", "priest", "mage", "rogue"};
 const char* kPers[4] = {"confident", "supportive", "sarcastic", "opportunistic"};
 
@@ -278,31 +300,32 @@ bool PartyBrain::execute(World& w, const PartyParse& p, uint32_t nowMs, std::str
         case PartyIntent::Assist: {
             w.setAllPartyCommands(1, nowMs);
             const uint64_t target = player ? player->target : 0;
-            if (target) for (int i = 0; i < kMaxParty; ++i) if (Entity* e = w.bot(i)) e->focusGuid = target;
+            if (target) for (int i = 0; i < kMaxParty; ++i) if (w.companionInParty(i)) if (Entity* e = w.bot(i)) e->focusGuid = target;
             *acted = true; ack(); return true;
         }
         case PartyIntent::Retreat: w.setAllPartyCommands(3, nowMs); *acted = true; ack(); return true;
         case PartyIntent::Regroup: {
             w.setAllPartyCommands(0, nowMs);
-            for (int i = 0; i < kMaxParty; ++i) if (Entity* e = w.bot(i)) { e->victim = 0; e->focusGuid = 0; e->recoveringUntilMs = 0; }
+            for (int i = 0; i < kMaxParty; ++i) if (w.companionInParty(i)) if (Entity* e = w.bot(i)) { e->victim = 0; e->focusGuid = 0; e->recoveringUntilMs = 0; }
             *acted = true; ack(); return true;
         }
         case PartyIntent::Prepare: {
             w.setAllPartyCommands(1, nowMs);
-            for (int i = 0; i < kMaxParty; ++i) if (Entity* e = w.bot(i)) { e->focusGuid = 0; e->holdDps = false; }
+            for (int i = 0; i < kMaxParty; ++i) if (w.companionInParty(i)) if (Entity* e = w.bot(i)) { e->focusGuid = 0; e->holdDps = false; }
             *acted = true; ack(); return true;
         }
         case PartyIntent::HoldDps: {
-            for (int i = 0; i < kMaxParty; ++i) if (Entity* e = w.bot(i)) e->holdDps = (i != 0);
+            for (int i = 0; i < kMaxParty; ++i) if (w.companionInParty(i)) if (Entity* e = w.bot(i)) e->holdDps = (i != 0);
             *acted = true; ack(); return true;
         }
         case PartyIntent::Release: {
-            for (int i = 0; i < kMaxParty; ++i) if (Entity* e = w.bot(i)) e->holdDps = false;
+            for (int i = 0; i < kMaxParty; ++i) if (w.companionInParty(i)) if (Entity* e = w.bot(i)) e->holdDps = false;
             *acted = true; ack(); return true;
         }
         case PartyIntent::Passive: case PartyIntent::Defensive: case PartyIntent::Aggressive: {
             const uint8_t mode = p.intent == PartyIntent::Passive ? 0 : (p.intent == PartyIntent::Defensive ? 1 : 2);
             for (int i = 0; i < kMaxParty; ++i) {
+                if (!w.companionInParty(i)) continue;
                 Entity* e = w.bot(i);
                 if (!e) continue;
                 e->behavior = mode;
@@ -315,7 +338,7 @@ bool PartyBrain::execute(World& w, const PartyParse& p, uint32_t nowMs, std::str
         }
         case PartyIntent::HealMe: {
             if (!player) { *out = "You are not in the world."; return false; }
-            if (Entity* h = w.bot(1)) { h->victim = 0; h->focusGuid = player->guid; }
+            if (w.companionInParty(1)) if (Entity* h = w.bot(1)) { h->victim = 0; h->focusGuid = player->guid; }
             *acted = true;
             *out = lang_ ? lang_->templateFor("ready", "supportive", "Healing you now.") : "Healing you now.";
             return true;
@@ -338,6 +361,7 @@ bool PartyBrain::execute(World& w, const PartyParse& p, uint32_t nowMs, std::str
             }
             if (!target) { *out = "I see no such target."; return false; }
             for (int i = 0; i < kMaxParty; ++i) {
+                if (!w.companionInParty(i)) continue;
                 if (p.intent == PartyIntent::Tank && i != 0) continue;
                 if (Entity* e = w.bot(i)) { e->focusGuid = target; e->tacticalMode = 1; }
             }
@@ -656,14 +680,27 @@ int PartyBrain::handle(World& w, const std::string& text, uint32_t nowMs, std::s
     if (out.empty()) {
         const char* scenario = "social";
         if (w.player() && (w.player()->victim || (w.bot(0) && w.bot(0)->victim))) scenario = "combat";
-        if (p.intent == PartyIntent::Chat || p.intent == PartyIntent::Greet ||
-            p.intent == PartyIntent::Thanks || p.intent == PartyIntent::Joke)
+        const int who = p.who < 0 ? 0 : p.who;
+        if (p.intent == PartyIntent::Greet || p.intent == PartyIntent::Thanks) {
+            // Greetings/thanks: deterministic personality lines. The model is not used here.
+            const char* key = p.intent == PartyIntent::Greet ? "greet" : "thanks";
+            if (lang_) out = lang_->templateFor(key, personality(who), "");
+            if (out.empty())
+                out = p.intent == PartyIntent::Greet ? "I am here. What do you need?"
+                                                     : "You are welcome.";
+        } else if (p.intent == PartyIntent::Chat || p.intent == PartyIntent::Joke) {
             out = generate(w, p.who, text, nowMs, scenario);
-        if (out.empty() && lang_) {
-            const char* key = p.intent == PartyIntent::Greet ? "greet" :
-                              p.intent == PartyIntent::Thanks ? "thanks" :
-                              p.intent == PartyIntent::Joke ? "joke" : "fallback";
-            out = lang_->templateFor(key, personality(p.who < 0 ? 0 : p.who), "");
+            if (!out.empty() && !socialReplyFits(p.intent, out, text)) out.clear();
+            if (out.empty() && lang_) {
+                const char* key = p.intent == PartyIntent::Joke ? "joke" : "fallback";
+                out = lang_->templateFor(key, personality(who), "");
+            }
+            if (out.empty()) {
+                static const char* kChat[4] = {
+                    "I am here. Speak plainly.", "I am listening.",
+                    "You have my attention. Briefly.", "Make it worth my time."};
+                out = p.intent == PartyIntent::Joke ? "I am out of jokes." : kChat[who & 3];
+            }
         }
         if (out.empty()) out = "Understood.";
     }
@@ -686,8 +723,60 @@ bool PartyBrain::eventLine(World& w, int who, const std::string& intent, uint32_
 }
 
 // ---------------------------------------------------------------- World hooks
+// "/p invite <name>", "/p kick <name>", "/p group": the first word is a command, anything else is talk.
+bool World::handleGroupChat(const std::string& text, uint32_t nowMs) {
+    const size_t first = text.find_first_not_of(" \t");
+    if (first == std::string::npos) return false;
+    const std::string s = text.substr(first);
+    const size_t sp = s.find_first_of(" \t");
+    const std::string cmd = lower(s.substr(0, sp));
+    std::string rest;
+    if (sp != std::string::npos) {
+        const size_t b = s.find_first_not_of(" \t", sp);
+        if (b != std::string::npos) rest = s.substr(b);
+    }
+    auto say = [&](const std::string& msg) { emitText(SimEvent::Message, 0, msg.c_str()); };
+    auto findBot = [&](const std::string& want) -> int {
+        const std::string w = lower(want);
+        if (w.empty()) return -1;
+        for (int i = 0; i < kMaxParty; ++i) {
+            const std::string n = lower(botProfile(i).name);
+            if (!n.empty() && (n == w || n.compare(0, w.size(), w) == 0)) return i;
+        }
+        return -1;
+    };
+    if (cmd == "invite" || cmd == "inv") {
+        if (rest.empty()) { say("Usage: /p invite <companion>"); return true; }
+        const int i = findBot(rest);
+        if (i < 0) say("No companion named '" + rest + "'. Hire one at an innkeeper first.");
+        else if (companionInParty(i)) say(botProfile(i).name + " is already in your group.");
+        else if (inviteCompanion(i, nowMs)) say(botProfile(i).name + " joins your group.");
+        else say(botProfile(i).name + " cannot join the group.");
+        return true;
+    }
+    if (cmd == "kick" || cmd == "dismiss") {
+        if (rest.empty()) { say("Usage: /p kick <companion>"); return true; }
+        const int i = findBot(rest);
+        if (i < 0) say("No companion named '" + rest + "'.");
+        else if (!companionInParty(i)) say(botProfile(i).name + " is not in your group.");
+        else if (dismissCompanion(i, nowMs)) say(botProfile(i).name + " leaves your group.");
+        else say(botProfile(i).name + " cannot leave the group.");
+        return true;
+    }
+    if (cmd == "group" || cmd == "party" || cmd == "roster") {
+        std::string line = "Group:";
+        bool any = false;
+        for (int i = 0; i < kMaxParty; ++i)
+            if (companionInParty(i) && bot(i)) { line += " " + botProfile(i).name; any = true; }
+        say(any ? line : std::string("Your group has no companions. /p invite <name> adds one."));
+        return true;
+    }
+    return false;
+}
+
 void World::handlePartyChat(const std::string& text, uint32_t nowMs) {
     if (text.empty()) return;
+    if (handleGroupChat(text, nowMs)) return;   // /p invite, /p kick, /p group
     aiEvents_.setTime(nowMs ? nowMs : now_);
     aiEvents_.publish(AiPlayerChat, player_ ? player_->guid : 0, 0, 0, 0, text.c_str());
     std::string reply;

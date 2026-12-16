@@ -594,6 +594,18 @@ public:
     // ---- party commands / quests
     void setPartyCommand(int botIndex, uint8_t mode, uint32_t nowMs);
     void setAllPartyCommands(uint8_t mode, uint32_t nowMs);
+    // Group membership is independent of the roster: a dismissed companion still exists in the
+    // world (and keeps its progression), but does not follow, fight, heal or appear in the party
+    // frame. Inviting is always allowed, at any distance or combat state.
+    bool companionInParty(int botIndex) const {
+        return botIndex >= 0 && botIndex < kMaxParty && (partyMask_ & (1u << botIndex)) != 0;
+    }
+    uint8_t partyMask() const { return partyMask_; }
+    void setPartyMask(uint8_t mask, uint32_t nowMs);
+    bool inviteCompanion(int botIndex, uint32_t nowMs);
+    bool dismissCompanion(int botIndex, uint32_t nowMs);
+    // /p invite|kick|group: intercepts only the first word, so ordinary conversation is untouched.
+    bool handleGroupChat(const std::string& text, uint32_t nowMs);
     void handlePartyChat(const std::string& text, uint32_t nowMs);
     // P6 canonical parser retained as a fallback/reference; P7.2 natural chat uses PartyBrain.
     void handleLegacyPartyChat(const std::string& text, uint32_t nowMs);
@@ -665,6 +677,7 @@ private:
     Entity* player_ = nullptr;
     Entity* bots_[kMaxParty] = {nullptr, nullptr, nullptr, nullptr};
     CharacterProfile profiles_[kMaxParty + 1];
+    uint8_t partyMask_ = 0x0F;         // bit i = companion i is currently in the player's group
     ItemInstance items_[kMaxItemInstances];
     uint64_t nextItemId_ = 1;
     uint32_t itemCount_ = 0;

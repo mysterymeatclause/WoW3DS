@@ -1480,11 +1480,23 @@ static uint32_t addModelFromGameImpl(PackWriter& pack, const DataDir& data, cons
                 ++st.m2CollSimplified;
             }
         }
+        // The collision hull of a thin model (the beams and rails round a platform: Silverpine's Rot Hide Graveyard) can be
+        // wider than what is drawn - an invisible wall. A drawn model's hull is held inside its drawn extent (plus 5 cm).
+        // A collision-only model has nothing drawn: kept as it is.
+        bool clampToDrawn = !collisionOnly && mdl.vertices.size() >= 4;
+        glm::vec3 dmin(1e30f), dmax(-1e30f);
+        if (clampToDrawn) {
+            for (const auto& dv : mdl.vertices) { dmin = glm::min(dmin, dv.position); dmax = glm::max(dmax, dv.position); }
+            const glm::vec3 ext = dmax - dmin;
+            if (!(ext.x > 0.01f || ext.y > 0.01f || ext.z > 0.01f)) clampToDrawn = false;
+            dmin -= glm::vec3(0.05f); dmax += glm::vec3(0.05f);
+        }
         std::vector<float> c;
         c.reserve(ci.size() * 3);
         for (size_t k = 0; k + 2 < ci.size(); k += 3) {
             for (uint32_t vi : {ci[k], ci[k + 1], ci[k + 2]}) {
-                const auto& v = mdl.collisionVertices[vi];
+                glm::vec3 v = mdl.collisionVertices[vi];
+                if (clampToDrawn) v = glm::clamp(v, dmin, dmax);
                 c.insert(c.end(), {v.x, v.y, v.z});
             }
         }

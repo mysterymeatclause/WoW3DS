@@ -5,6 +5,10 @@
 #include <cstdarg>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef __3DS__
+#include <malloc.h>
+#include <3ds.h>
+#endif
 
 #include <algorithm>
 
@@ -15,13 +19,8 @@
 
 static const char* kCfgPath = "sdmc:/3ds/w3dproto/login.cfg";
 static const char* kGluePath = "sdmc:/3ds/w3dproto/glue.txt";
-static const char* kOfflineDir = "sdmc:/3ds/w3dproto/offline";
-static const char* kOfflinePackPath = "sdmc:/3ds/w3dproto/offline.w3do";
-static const char* kOfflineSamplePath = "sdmc:/3ds/w3dproto/offline_sample.w3do";
-static const char* kOfflineSavePath = "sdmc:/3ds/w3dproto/offline/profile.w3d";
 static const char* kOfflineModelPath = "sdmc:/3ds/w3dproto/offline/party.w3nn";
 static const char* kOfflineTracePath = "sdmc:/3ds/w3dproto/offline_trace.txt";
-static const char* kOfflineAutoPath = "sdmc:/3ds/w3dproto/offline_start.txt";
 static const char* kOfflineBuildTag = "offline-2026-11-17-p72";
 
 static bool fileExists(const char* path) {
@@ -29,6 +28,19 @@ static bool fileExists(const char* path) {
     if (!f) return false;
     fclose(f);
     return true;
+}
+
+static bool parseHexKey(const std::string& text, w3n::Bytes& out) {
+    out.clear();
+    if (text.empty()) return true;
+    if (text.size() != 32) return false;
+    for (size_t i = 0; i < text.size(); i += 2) {
+        char* end = nullptr;
+        const unsigned long v = strtoul(text.substr(i, 2).c_str(), &end, 16);
+        if (!end || *end) return false;
+        out.push_back((uint8_t)v);
+    }
+    return out.size() == 16;
 }
 
 // Offline companions and creatures are server-driven, so their Z must follow the same terrain
@@ -93,7 +105,10 @@ void LoginFlow::init() {
             if (k == "server") server_ = v;
             else if (k == "account") account_ = v;
             else if (k == "protocol") protocol_ = atoi(v.c_str()) == 8 ? 8 : 3;
-            else if (k == "client") turtle_ = v == "turtle";   // 6.58
+            else if (k == "client") { forever_ = v == "forever"; turtle_ = v == "turtle"; }   // 6.58 / Forever
+            else if (k == "forever_build") foreverBuild_ = (uint32_t)strtoul(v.c_str(), nullptr, 10);
+            else if (k == "forever_auth_key") parseHexKey(v, foreverAuthKey_);
+            else if (k == "forever_ca") foreverCa_ = v;
             else if (k == "log") logOn_ = atoi(v.c_str()) != 0;
             else if (k == "realm") lastRealm_ = v;
             else if (k == "character") lastChar_ = v;
@@ -102,19 +117,9 @@ void LoginFlow::init() {
         fclose(f);
     }
     texts_.load(kGluePath);   // optional: the game's own texts, clothes of new characters, zone names
+    if (foreverAuthKey_.empty()) parseHexKey("0597e74b01a3f779d849ffe9b3270196", foreverAuthKey_);   // 1.60.1.70888
     phase_ = Phase::Menu;
     offlineTrace("init done");
-    // Debug hook (also used by the emulator tests): jump straight into offline mode, optionally world.
-    if (fileExists(kOfflineAutoPath)) {
-        char buf[64] = {0};
-        FILE* a = fopen(kOfflineAutoPath, "r");
-        if (a) { if (!fgets(buf, sizeof buf, a)) buf[0] = 0; fclose(a); }
-        offlineTrace("auto-start: %s", buf);
-        if (startOffline()) {
-            ui_.character = 0;
-            if (strstr(buf, "world")) enterWorldOffline();
-        }
-    }
 }
 
 void LoginFlow::saveConfig() {
@@ -123,9 +128,12 @@ void LoginFlow::saveConfig() {
     FILE* f = fopen(kCfgPath, "w");
     if (!f) return;
     // The password is never stored.
-    fprintf(f, "server=%s\naccount=%s\nprotocol=%d\nclient=%s\nlog=%d\nrealm=%s\ncharacter=%s\noffline_profile=%s\n",
-            server_.c_str(), account_.c_str(), protocol_, turtle_ ? "turtle" : "vanilla", logOn_ ? 1 : 0,
-            lastRealm_.c_str(), lastChar_.c_str(), w3n::offline::profileKey(offlineProfile_));
+    std::string authKey;
+    for (uint8_t b : foreverAuthKey_) { char h[3]; snprintf(h, sizeof h, "%02x", b); authKey += h; }
+    fprintf(f, "server=%s\naccount=%s\nprotocol=%d\nclient=%s\nlog=%d\nrealm=%s\ncharacter=%s\noffline_profile=%s\nforever_build=%u\nforever_auth_key=%s\nforever_ca=%s\n",
+            server_.c_str(), account_.c_str(), protocol_, forever_ ? "forever" : (turtle_ ? "turtle" : "vanilla"), logOn_ ? 1 : 0,
+            lastRealm_.c_str(), lastChar_.c_str(), w3n::offline::profileKey(offlineProfile_),
+            (unsigned)foreverBuild_, authKey.c_str(), foreverCa_.c_str());
     fclose(f);
 }
 
@@ -194,10 +202,13 @@ void LoginFlow::act(GlueAction a) {
             quit_ = true;
             break;
         case GlueAction::ToggleProtocol:
-            // 6.58: 1.12 protocol 3 -> 1.12 protocol 8 -> Turtle 1.18 (Turtle WoW clones: OctoWoW ...) -> back
-            if (turtle_) { turtle_ = false; protocol_ = 3; }
+            // 1.12 protocol 3 -> protocol 8 -> Forever 1.60 -> Turtle 1.18 -> back.
+            if (forever_) { forever_ = false; turtle_ = false; protocol_ = 3; }
+            else if (turtle_) { turtle_ = false; protocol_ = 3; }
             else if (protocol_ == 3) protocol_ = 8;
+            else if (protocol_ == 8) { protocol_ = 3; forever_ = true; }
             else { turtle_ = true; protocol_ = 3; }
+            if (forever_ && (server_.empty() || server_ == "127.0.0.1:3724")) server_ = "eu.logon.foreverwow.biz:1119";
             saveConfig();
             break;
         case GlueAction::ToggleLog:
@@ -215,11 +226,14 @@ void LoginFlow::act(GlueAction a) {
         case GlueAction::CancelWait:
             pending_ = Pending::None;
             wait_.clear();
-            if (phase_ == Phase::Authenticating || phase_ == Phase::Menu) { auth_.close(); phase_ = Phase::Menu; }
+            if (forever_) {
+                foreverClient_.close();
+                phase_ = (phase_ == Phase::WorldConnecting || phase_ == Phase::RealmSelect) ? Phase::RealmSelect : Phase::Menu;
+            } else if (phase_ == Phase::Authenticating || phase_ == Phase::Menu) { auth_.close(); phase_ = Phase::Menu; }
             else if (phase_ == Phase::WorldConnecting || phase_ == Phase::RealmSelect) { world_.close(); phase_ = Phase::RealmSelect; }
             break;
         case GlueAction::RealmAccept: {
-            const auto& rs = auth_.realms();
+            const auto& rs = forever_ ? foreverRealms_ : auth_.realms();
             if (ui_.realm < 0 || ui_.realm >= (int)rs.size()) break;
             const w3n::Realm& r = rs[(size_t)ui_.realm];
             if (r.flags & 0x02) { message(tr("That realm is offline.", "Этот мир сейчас не в сети.")); break; }
@@ -231,17 +245,29 @@ void LoginFlow::act(GlueAction a) {
             break;
         }
         case GlueAction::RealmCancel:
-            auth_.close();
+            if (forever_) foreverClient_.close(); else auth_.close();
             phase_ = Phase::Menu;
             break;
         case GlueAction::EnterWorld: {
             if (offline_) { enterWorldOffline(); break; }
-            const auto& cs = world_.characters();
+            const auto& cs = forever_ ? foreverChars_ : world_.characters();
             if (ui_.character < 0 || ui_.character >= (int)cs.size() || busy_ != Busy::None) break;
-            enterWorld();
+            if (forever_) {
+                if (ui_.character >= (int)foreverGuids_.size() || !foreverClient_.enter(foreverGuids_[(size_t)ui_.character])) {
+                    message(tr("Could not start Forever world entry.", "Не удалось начать вход в мир Forever."));
+                    break;
+                }
+                charName_ = cs[(size_t)ui_.character].name;
+                lastChar_ = charName_;
+                saveConfig();
+                phase_ = Phase::EnteringWorld;
+                wait_ = tr("Entering Forever world...", "Вход в мир Forever...");
+                waitFixed_ = true;
+            } else enterWorld();
             break;
         }
         case GlueAction::CreateNew: {
+            if (forever_) { message(tr("Forever character creation is not wired yet.", "Создание персонажей Forever пока не подключено.")); break; }
             const auto& cs = world_.characters();
             uint8_t race = 1, sex = 0;
             if (ui_.character >= 0 && ui_.character < (int)cs.size()) { race = cs[(size_t)ui_.character].race; sex = cs[(size_t)ui_.character].gender; }
@@ -252,6 +278,7 @@ void LoginFlow::act(GlueAction a) {
             break;
         }
         case GlueAction::DeleteCharacter: {
+            if (forever_) { message(tr("Forever character deletion is not wired yet.", "Удаление персонажей Forever пока не подключено.")); break; }
             const auto& cs = world_.characters();
             if (ui_.character < 0 || ui_.character >= (int)cs.size()) break;
             if (offline_) {
@@ -276,13 +303,12 @@ void LoginFlow::act(GlueAction a) {
         }
         case GlueAction::ChangeRealm:
             if (offline_) { leaveOffline(); break; }
-            world_.close();
+            if (forever_) foreverClient_.close(); else world_.close();
             phase_ = Phase::RealmSelect;
             break;
         case GlueAction::Back:
             if (offline_) { leaveOffline(); break; }
-            world_.close();
-            auth_.close();
+            if (forever_) foreverClient_.close(); else { world_.close(); auth_.close(); }
             phase_ = Phase::Menu;
             break;
         case GlueAction::EditName: {
@@ -335,7 +361,7 @@ void LoginFlow::act(GlueAction a) {
 }
 
 void LoginFlow::selectByName(const std::string& name) {
-    const auto& cs = world_.characters();
+    const auto& cs = forever_ ? foreverChars_ : world_.characters();
     for (size_t i = 0; i < cs.size(); ++i)
         if (cs[i].name == name) { ui_.character = (int)i; ui_.modelYaw = 0; ui_.touched(); return; }
 }
@@ -461,6 +487,26 @@ bool LoginFlow::startOffline() {
         offlineTrace("startOffline: W3GR GRU loaded (%s)", gruPath);
     else
         offlineTrace("startOffline: W3GR GRU missing (%s); W3NN/Utility AI only", gruPath);
+    const char* slmPath = paths.speechModel;
+    if (!fileExists(slmPath) && offlineProfile_ == w3n::offline::ProfileId::Vanilla &&
+        fileExists("sdmc:/3ds/w3dproto/party_slm.w3slm"))
+        slmPath = "sdmc:/3ds/w3dproto/party_slm.w3slm";
+    offlineTrace("startOffline: loading W3SLM (%s)", slmPath);
+#ifdef __3DS__
+    {
+        struct mallinfo mi = mallinfo();
+        const u32 freeBytes = osGetMemRegionFree(MEMREGION_APPLICATION);
+        offlineTrace("startOffline: free app mem=%u KB heap=%d KB",
+                     (unsigned)(freeBytes / 1024), mi.fordblks / 1024);
+        // Target is the 178 MB CIA. Do not gate the model on the .3dsx heap, which is much smaller.
+    }
+#endif
+    w3n::offline::BrandonSLM::setTrace([](const char* msg) { offlineTrace("slm: %s", msg); });
+    if (slmPath && offlineSession_.loadSpeechModel(slmPath))
+        offlineTrace("startOffline: W3SLM speech model loaded (%s)", slmPath);
+    else if (slmPath)
+        offlineTrace("startOffline: W3SLM missing (%s): %s", slmPath,
+                     offlineSession_.lastError().c_str());
     const char* modelPath = paths.aiModel;
     if (!fileExists(modelPath) && offlineProfile_ == w3n::offline::ProfileId::Vanilla &&
         fileExists(kOfflineModelPath))
@@ -529,6 +575,7 @@ void LoginFlow::loadDataTables() {
 // ----------------------------------------------------------------- the network
 void LoginFlow::network() {
     if (offline_) { networkOffline(); return; }
+    if (forever_) { networkForever(); return; }
     using ui::tr;
     w3n::ClientVersion ver = turtle_ ? w3n::ClientVersion::turtle() : w3n::ClientVersion();
     ver.authProtocol = (uint8_t)protocol_;
@@ -699,6 +746,116 @@ void LoginFlow::network() {
     }
 }
 
+// ----------------------------------------------------------------- Forever worker
+void LoginFlow::refreshForeverCharacters() {
+    const auto list = foreverClient_.characters();
+    foreverChars_.clear();
+    foreverGuids_.clear();
+    foreverChars_.reserve(list.size());
+    foreverGuids_.reserve(list.size());
+    for (const wf::EnumCharacter& src : list) {
+        w3n::Character c;
+        c.name = src.name;
+        c.race = src.race;
+        c.cls = src.classId;
+        c.gender = src.sex;
+        c.level = src.level;
+        c.map = (uint32_t)src.mapId;
+        c.zone = (uint32_t)src.zoneId;
+        c.firstLogin = src.firstLogin;
+        for (int i = 0; i < 8; ++i) c.guid |= (uint64_t)src.guid[i] << (8 * i);
+        foreverChars_.push_back(std::move(c));
+        foreverGuids_.emplace_back(src.guid, src.guid + 16);
+    }
+}
+
+void LoginFlow::networkForever() {
+    using ui::tr;
+    if (pending_ == Pending::Auth) {
+        pending_ = Pending::None;
+        if (!foreverAuthKey_.empty() && foreverAuthKey_.size() != 16) {
+            message(tr("Forever auth key must be 16 bytes.", "Ключ авторизации Forever должен быть 16 байт."));
+            phase_ = Phase::Menu;
+            return;
+        }
+        const bool ok = foreverClient_.start(server_, account_, password_, foreverBuild_, foreverAuthKey_, foreverCa_);
+        std::fill(password_.begin(), password_.end(), '\0');
+        password_.clear();
+        if (!ok) { message(foreverClient_.error()); phase_ = Phase::Menu; return; }
+        phase_ = Phase::Authenticating;
+    } else if (pending_ == Pending::World) {
+        pending_ = Pending::None;
+        if (ui_.realm < 0 || ui_.realm >= (int)foreverRealms_.size() || !foreverClient_.joinRealm((size_t)ui_.realm)) {
+            message(tr("Could not join the Forever realm.", "Не удалось подключиться к миру Forever."));
+            phase_ = Phase::RealmSelect;
+            return;
+        }
+        phase_ = Phase::WorldConnecting;
+        model_.realmName = foreverRealms_[(size_t)ui_.realm].name;
+    }
+
+    foreverClient_.update();
+    const wf::ForeverClient::State st = foreverClient_.state();
+    switch (phase_) {
+        case Phase::Authenticating:
+            if (st == wf::ForeverClient::State::Failed) { message(foreverClient_.error()); phase_ = Phase::Menu; }
+            else if (st == wf::ForeverClient::State::WaitRealms) {
+                foreverRealms_ = foreverClient_.realms();
+                wait_.clear();
+                phase_ = Phase::RealmSelect;
+                ui_.realm = 0;
+                int online = -1, onlineCount = 0;
+                for (size_t i = 0; i < foreverRealms_.size(); ++i) {
+                    if (foreverRealms_[i].name == lastRealm_) ui_.realm = (int)i;
+                    if (!(foreverRealms_[i].flags & 0x02)) { online = (int)i; ++onlineCount; }
+                }
+                bool known = false;
+                for (const auto& r : foreverRealms_) known |= r.name == lastRealm_ && !(r.flags & 0x02);
+                if (!known && onlineCount == 1) { ui_.realm = online; known = true; }
+                if (known) act(GlueAction::RealmAccept);
+            } else wait_ = tr("Authenticating Forever...", "Проверка учётной записи Forever...");
+            break;
+        case Phase::WorldConnecting:
+            if (st == wf::ForeverClient::State::Failed) { message(foreverClient_.error()); phase_ = Phase::RealmSelect; }
+            else if (st == wf::ForeverClient::State::CharSelect) {
+                refreshForeverCharacters();
+                wait_.clear();
+                phase_ = Phase::CharSelect;
+                ui_.character = 0;
+                selectByName(lastChar_);
+                ui_.touched();
+            } else wait_ = tr("Retrieving Forever characters...", "Получение персонажей Forever...");
+            break;
+        case Phase::CharSelect:
+            if (st == wf::ForeverClient::State::Failed) { message(foreverClient_.error()); phase_ = Phase::Menu; }
+            break;
+        case Phase::EnteringWorld:
+            if (st == wf::ForeverClient::State::Failed) { message(foreverClient_.error()); phase_ = Phase::CharSelect; }
+            else if (st == wf::ForeverClient::State::WorldConfirmed) {
+                foreverMap_ = foreverClient_.mapId();
+                foreverClient_.position(foreverPos_);
+                foreverOrient_ = foreverClient_.orientation();
+                char report[256];
+                snprintf(report, sizeof report, "Forever world entry confirmed: map %u at %.2f %.2f %.2f, %d packets",
+                         (unsigned)foreverMap_, foreverPos_[0], foreverPos_[1], foreverPos_[2], foreverClient_.packetsIn());
+                FILE* wf = fopen("sdmc:/3ds/w3dproto/forever_world.txt", "w");
+                if (wf) { fprintf(wf, "%s\n", report); fclose(wf); }
+                FILE* lf = fopen("sdmc:/3ds/w3dproto/forever_probe.txt", "w");
+                if (lf) {
+                    const std::string text = foreverClient_.logText();
+                    fwrite(text.data(), 1, text.size(), lf);
+                    fclose(lf);
+                }
+                message(report);
+                phase_ = Phase::CharSelect;
+                ui_.touched();
+            }
+            break;
+        default:
+            break;
+    }
+}
+
 // ----------------------------------------------------------------- offline session driver
 void LoginFlow::networkOffline() {
     using ui::tr;
@@ -742,7 +899,7 @@ void LoginFlow::networkOffline() {
             {
                 const w3n::offline::WorldData* d = offlineSession_.world().data();
                 perf::event("offline: pack '%s', map %u | %u creatures, %u spawns, %u items, %u spells | policy %d",
-                            d ? d->name.c_str() : "?", offlineSession_.mapId(),
+                            d ? d->name.c_str() : "?", (unsigned)offlineSession_.mapId(),
                             d ? (unsigned)d->creatures.size() : 0u, d ? (unsigned)d->spawns.size() : 0u,
                             d ? (unsigned)d->items.size() : 0u, d ? (unsigned)d->spells.size() : 0u,
                             offlinePolicyLoaded_ ? 1 : 0);
@@ -770,10 +927,10 @@ void LoginFlow::networkOffline() {
                     if (e && e->used) ++used;
                 }
                 perf::event("offline: %u frames, sim avg %.2f ms max %.2f ms | %u packets in / %u out | %d entities | policy %d | chat %.2f ms, lang %u/%.2f ms",
-                            offlineFrames_, avg, mx, offlineSession_.stats.packetsIn, offlineSession_.stats.packetsOut, used,
+                            (unsigned)offlineFrames_, avg, mx, (unsigned)offlineSession_.stats.packetsIn, (unsigned)offlineSession_.stats.packetsOut, used,
                             offlinePolicyLoaded_ ? 1 : 0,
                             offlineSession_.stats.lastChatMs,
-                            offlineSession_.world().language().stats.generated,
+                            (unsigned)offlineSession_.world().language().stats.generated,
                             offlineSession_.world().language().stats.lastMs);
                 offlineSimTicks_ = offlineSimMaxTicks_ = 0;
                 offlineFrames_ = 0;
@@ -803,12 +960,13 @@ void LoginFlow::fillModel() {
     model_.havePassword = !password_.empty();
     model_.protocol = protocol_;
     model_.turtle = turtle_;
+    model_.forever = forever_;
     glue::setTurtle(turtle_);
     model_.packetLog = logOn_;
     model_.wait = wait_;
     model_.waitFixed = waitFixed_;
-    model_.realms = &auth_.realms();
-    model_.chars = &world_.characters();
+    model_.realms = forever_ ? &foreverRealms_ : &auth_.realms();
+    model_.chars = forever_ ? &foreverChars_ : &world_.characters();
     model_.texts = &texts_;
     model_.offline = offline_;
     model_.offlineProfileName = offlineProfile_ == w3n::offline::ProfileId::Turtle ? "World: Turtle" : "World: Vanilla";
@@ -857,7 +1015,7 @@ bool LoginFlow::update(u32 down, u32 held, bool touching, int tx, int ty, float 
 
 LoginFlow::Scene LoginFlow::scene() const {
     Scene s;
-    const auto& cs = world_.characters();
+    const auto& cs = forever_ ? foreverChars_ : world_.characters();
     if (phase_ == Phase::CharCreate) {
         const GlueCreate& c = ui_.create;
         s.id = c.race;
@@ -884,6 +1042,7 @@ LoginFlow::Scene LoginFlow::scene() const {
 }
 
 bool LoginFlow::requestCharacterList() {
+    if (forever_) return false;
     if (offline_) {
         if (phase_ != Phase::InWorld) return false;
         offlineSession_.leaveWorld();
@@ -911,6 +1070,7 @@ void LoginFlow::cancelLogout() {
 
 void LoginFlow::shutdown() {
     w3n::offline::setNeuralPolicy(nullptr);
+    if (forever_) foreverClient_.close();
     if (offline_) {
         if (phase_ == Phase::InWorld) {
             offlineSession_.leaveWorld();

@@ -294,4 +294,34 @@ bool GameSession::handleServices(uint16_t op, const Bytes& data, uint32_t nowMs)
     }
 }
 
+// ------------------------------------------------------------------ the zone, skinning
+void GameSession::noteZone(uint32_t zone, uint32_t nowMs) {
+    if (!zone || zone == zoneSent_) return;
+    zoneSent_ = zone;
+    Writer w;
+    w.u32(zone);
+    send(0x1F4, w.b, nowMs);   // CMSG_ZONEUPDATE
+}
+
+bool GameSession::canSkin(const WorldObject& o) const {
+    if (!o.isUnitLike() || !o.dead() || !(o.field(UF::UNIT_FLAGS) & 0x04000000u) || (o.field(UF::UNIT_DYNAMIC_FLAGS) & 1)) return false;
+    const uint32_t tf = objects.creatureTypeFlags(o.entry());
+    if (tf & 0x100) return knowsSpell(2366) || knowsSpell(2368) || knowsSpell(3570) || knowsSpell(11993);   // Herb Gathering
+    if (tf & 0x200) return knowsSpell(2575) || knowsSpell(2576) || knowsSpell(3564) || knowsSpell(10248);   // Mining
+    return knowsSpell(8613);   // Skinning
+}
+
+const char* GameSession::skinVerb(const WorldObject& o) const {
+    const uint32_t tf = objects.creatureTypeFlags(o.entry());
+    return (tf & 0x100) ? "Herb" : (tf & 0x200) ? "Mine" : "Skin";
+}
+
+void GameSession::skin(uint64_t corpse, uint32_t nowMs) {
+    Writer w;
+    w.u32(8613);   // Skinning (the one spell of every rank; the skill decides)
+    w.u16(0x0002);
+    w.packedGuid(corpse);
+    send(0x12E, w.b, nowMs);   // CMSG_CAST_SPELL
+}
+
 }  // namespace w3n

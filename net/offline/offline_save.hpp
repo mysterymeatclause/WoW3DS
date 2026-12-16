@@ -21,7 +21,7 @@
 namespace w3n {
 namespace offline {
 
-constexpr uint16_t kSaveVersion = 3;
+constexpr uint16_t kSaveVersion = 4;
 
 struct OfflineSaveData {
     uint32_t version = kSaveVersion;
@@ -39,6 +39,9 @@ struct OfflineSaveData {
     uint64_t nextItemId = 1;
     LootSettings loot{};
     PartyCommandState commands{};
+    // v4: which of the four companions are currently in the group (bit i = companion i).
+    // Older saves had all four in the party, which is also the default.
+    uint8_t companionMask = 0x0F;
     std::vector<QuestLogEntry> quests;
     std::vector<uint32_t> completedQuests;   // v3 trailing block: quests already turned in
 };

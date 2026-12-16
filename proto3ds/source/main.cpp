@@ -54,6 +54,7 @@
 #include <time.h>
 
 #include <algorithm>
+#include <map>
 #include <utility>
 #include <vector>
 
@@ -424,6 +425,56 @@ static void collectStaticDecks(w3n::GameSession& g, const float pl[3], std::vect
         out.push_back(sd);
         if (out.size() >= 24) break;
     }
+}
+
+// The deck of a moving transport. An elevator whose model gave the converter no rectangular deck (Undercity's display 462:
+// six of its nine lifts, the main ones among them - you fell through them) borrows the deck of another elevator in view: the
+// city's lifts are one size. A borrowed deck sits where the other model's floor is, which need not be where this model's is,
+// so the deck is measured on the elevator itself: its drawn model's bounds (CreatureView::bounds), placed the way an elevator
+// with a deck relates to its own bounds (the floor's height over the model's bottom, the rectangle's margins inside the box);
+// with no such elevator in view, the bounds shrunk by a tenth at the model's bottom. Before its model is drawn it borrows.
+static const CreatureView* g_deckView = nullptr;
+static const w3n::DeckInfo* transportDeck(w3n::GameSession& g, const w3n::WorldObject* go) {
+    if (!go) return nullptr;
+    if (const w3n::DeckInfo* d = g.objects.transports.deck(go->displayId())) return d;
+    if (go->goType() != 11) return nullptr;
+    static std::map<uint32_t, w3n::DeckInfo> measured;   // display -> its deck from its own model
+    auto m = measured.find(go->displayId());
+    if (m != measured.end()) return &m->second;
+    float tmin[3], tmax[3];
+    const bool haveT = g_deckView && g_deckView->bounds(go->guid, tmin, tmax) && tmax[0] - tmin[0] > 1.0f && tmax[1] - tmin[1] > 1.0f;
+    const w3n::DeckInfo* sib = nullptr;
+    const w3n::WorldObject* sibObj = nullptr;
+    float smin[3], smax[3];
+    bool haveS = false;
+    for (auto& [og, pose] : g.objects.transportPoses()) {
+        const w3n::WorldObject* o = g.objects.find(og);
+        if (!o || o == go || o->goType() != 11) continue;
+        const w3n::DeckInfo* d = g.objects.transports.deck(o->displayId());
+        if (!d) continue;
+        if (!sib) { sib = d; sibObj = o; }
+        if (haveT && g_deckView && g_deckView->bounds(o->guid, smin, smax)) { sib = d; sibObj = o; haveS = true; break; }
+    }
+    if (!haveT) return sib;   // (its model not drawn yet: the old borrow for now)
+    w3n::DeckInfo d;
+    if (haveS) {   // the sibling's deck relative to its own box, on this box
+        const float sw = smax[0] - smin[0], sh = smax[1] - smin[1], tw = tmax[0] - tmin[0], th = tmax[1] - tmin[1];
+        d.x0 = tmin[0] + (sib->x0 - smin[0]) / sw * tw;
+        d.x1 = tmin[0] + (sib->x1 - smin[0]) / sw * tw;
+        d.y0 = tmin[1] + (sib->y0 - smin[1]) / sh * th;
+        d.y1 = tmin[1] + (sib->y1 - smin[1]) / sh * th;
+        d.z = tmin[2] + (sib->z - smin[2]);
+    } else {
+        const float mx = (tmax[0] - tmin[0]) * 0.1f, my = (tmax[1] - tmin[1]) * 0.1f;
+        d.x0 = tmin[0] + mx; d.x1 = tmax[0] - mx; d.y0 = tmin[1] + my; d.y1 = tmax[1] - my;
+        d.z = tmin[2];
+    }
+    measured[go->displayId()] = d;
+    perf::event("ride: elevator display %u (entry %u) has no deck of its own: measured on its model %s%u - x %.1f..%.1f y %.1f..%.1f z %.2f "
+                "(its box x %.1f..%.1f y %.1f..%.1f z %.1f..%.1f)",
+                (unsigned)go->displayId(), (unsigned)go->entry(), haveS ? "like display " : "alone", haveS ? (unsigned)sibObj->displayId() : 0u,
+                d.x0, d.x1, d.y0, d.y1, d.z, tmin[0], tmax[0], tmin[1], tmax[1], tmin[2], tmax[2]);
+    return &measured[go->displayId()];
 }
 
 static float rs_markerSpin(uint32_t nowMs) { return (float)(nowMs % 3000) / 3000.0f * 6.2831853f; }
@@ -980,12 +1031,19 @@ int main() {
     // Riding a ship or zeppelin (stage 5.21): offset on the transport; the world position is derived from it every frame.
     struct Ride { uint64_t guid = 0; float lx = 0, ly = 0, lz = 0, lo = 0, shipO = 0; } ride;
     uint32_t rideSeenStamp = 0;
+    // After a zeppelin / ship carried us to another map, the passenger is held at its offset on the transport until the
+    // transport's floor (its deck box, or its model's collision streamed in) is under the feet - the loading screen used to
+    // let go as soon as the transport had a position, and the walker fell through a zeppelin whose model had not loaded yet
+    // (into the sea below). netMs until which the hold lasts (0: off).
+    uint32_t rideHoldUntil = 0;
+    uint32_t rideHoldFrames = 0;
     // 7.24: a zeppelin that carries us to another continent sends the position ON the transport in SMSG_NEW_WORLD. The
     // transport object arrives in the new map a little later; until it does, the ride is parked here and the world waits.
     struct PendingTransport { bool active = false; uint32_t entry = 0; float lx = 0, ly = 0, lz = 0, lo = 0; uint64_t oldGuid = 0; } pendingTransport;
     std::vector<Marker> markers;
     markers.reserve(260);
     CreatureView creatureView;
+    g_deckView = &creatureView;   // (transportDeck: an elevator's deck from its model)
     // Stage 5.29: the 3D scene of the login screens (a GLUE entry: a static backdrop model, its camera and the character's
     // mark) and the character standing in it.
     struct GlueStage {
@@ -1428,6 +1486,8 @@ int main() {
                 }
                 uiIn.zone = zone;
                 uiIn.zoneAtPoint = zoneAtPoint;
+                // the server hears of the zone (CMSG_ZONEUPDATE, as the stock client does)
+                if (g_login.online() && zone && g_login.game().selfObject()) g_login.game().noteZone(zone, g_login.sessionMs());
             }
             {   // UI stage 10: the ground spells' ring - the C-Stick (with its dead zone), the camera, the ground.
                 // 7.21: the Old 3DS has no C-Stick: while a ring is being aimed the Circle Pad moves it instead (and the
@@ -1596,6 +1656,8 @@ int main() {
                 ride = Ride{guid, lx, ly, lz, lo, pose->o};
                 game->mover.reset(tp[0], tp[1], tp[2], to, netMs);   // forgets the old transport and queued packets
                 game->mover.setTransport(guid, lx, ly, lz, lo, netMs);
+                rideHoldUntil = netMs + 30000;   // (held on it until its floor is there)
+                rideHoldFrames = 0;
             } else {
                 game->mover.reset(tp[0], tp[1], tp[2], to, netMs);
                 ride.guid = 0;
@@ -1644,8 +1706,14 @@ int main() {
             bool heldHere = false;   // (6.16: "keep the height" is not a floor to wait for)
             const bool groundOk = streamerFloorHeight(lp[0], lp[1], lp[2] + 0.5f, &gz, nullptr, &heldHere) && !heldHere &&
                                   std::fabs(gz - lp[2]) < 4.0f;
-            // 7.24: on a zeppelin the deck at the feet is the floor (the terrain may be the sea far below it)
-            const bool onDeck = ride.guid && game->objects.transportPose(ride.guid) != nullptr;
+            // 7.24: on a zeppelin the deck at the feet is the floor (the terrain may be the sea far below it) - once that
+            // floor is really there (its deck box, or its model's collision streamed in), not just its position
+            bool onDeck = false;
+            if (ride.guid && game->objects.transportPose(ride.guid)) {
+                float fz;
+                onDeck = transportDeck(*game, game->objects.find(ride.guid)) != nullptr ||
+                         streamerObjFloorOf(ride.guid, lp[0], lp[1], lp[2] + 0.5f, 3.0f, &fz);
+            }
             if ((tileOk && collOk && (quiet || loadElapsed > 3.0f) && (groundOk || onDeck || loadElapsed > 10.0f)) || loadElapsed > 25.0f) {
                 loadingWorld = false;
                 portal.setProgress(1.0f);
@@ -1888,8 +1956,39 @@ int main() {
             } else {
                 wasServerMoveSent = false;
             }
+            auto rideHeldOnTransport = [&]() -> bool {
+                if (!onlineWalk || serverMoveNow || transportMapWait || !ride.guid || !rideHoldUntil) return false;
+                const w3n::TransportPose* tp = game->objects.transportPose(ride.guid);
+                if (!tp || netMs >= rideHoldUntil) {
+                    if (rideHoldUntil) perf::event("ride: hold after the transfer ends (%s) after %u frames", tp ? "timed out" : "no transport pose", (unsigned)rideHoldFrames);
+                    rideHoldUntil = 0;
+                    return false;
+                }
+                float w[3], wo, fz;
+                w3n::transportToWorld(*tp, ride.lx, ride.ly, ride.lz, ride.lo, w, &wo);
+                const bool floor = transportDeck(*game, game->objects.find(ride.guid)) != nullptr ||
+                                   streamerObjFloorOf(ride.guid, w[0], w[1], w[2] + 0.5f, 3.0f, &fz);
+                if (floor) {
+                    perf::event("ride: the transport's floor is there after %u frames - walking on it", (unsigned)rideHoldFrames);
+                    rideHoldUntil = 0;
+                    return false;
+                }
+                if (rideHoldFrames++ == 0)
+                    perf::event("ride: transport %llx has no floor here yet (model loading) - holding the passenger at %.1f %.1f %.1f on it",
+                                (unsigned long long)ride.guid, ride.lx, ride.ly, ride.lz);
+                pl[0] = w[0]; pl[1] = w[1]; pl[2] = w[2];
+                charYaw += tp->o - ride.shipO;
+                ride.shipO = tp->o;
+                return true;
+            };
             if (serverMoveNow) {
                 // handled above
+            } else if (rideHeldOnTransport()) {
+                // carried to a new map on a zeppelin whose floor is not there yet - stay at the offset on it
+                // (moving with it), no falling, until the deck or the model's collision is under the feet
+                airborne = jumped = false;
+                plVz = 0;
+                heldDir = 0;
             } else if (transportMapWait) {
                 // A path changing continent is NOT permission to relocate the player. Wait for SMSG_NEW_WORLD,
                 // without falling through the now-hidden deck, clearing ONTRANSPORT, or sending remote-map XYZ
@@ -1937,7 +2036,7 @@ int main() {
                         const w3n::WorldObject* go = game->objects.find(guid);
                         if (!go || go->predicted) continue;   // 7.28: a guess is drawn, not walked on
                         if (go->isPathTransport() && pose.map != game->mapId()) continue;
-                        const w3n::DeckInfo* dk = game->objects.transports.deck(go->displayId());
+                        const w3n::DeckInfo* dk = transportDeck(*game, go);
                         if (!dk) continue;
                         float l[3];
                         w3n::worldToTransport(pose, x, y, zref, 0, l, nullptr);
@@ -2303,7 +2402,7 @@ int main() {
                         const w3n::WorldObject* go = game->objects.find(guid);
                         if (!go || go->predicted) continue;   // 7.28: a guess is drawn, but nobody stands on it
                         if (go->isPathTransport() && pose.map != game->mapId()) continue;
-                        const w3n::DeckInfo* dk = game->objects.transports.deck(go->displayId());
+                        const w3n::DeckInfo* dk = transportDeck(*game, go);
                         if (!dk) {   // no rectangular deck; WMO floor ownership above may still allow boarding
                             static std::vector<uint32_t> told;
                             const float ddx = pose.x - pl[0], ddy = pose.y - pl[1];

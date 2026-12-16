@@ -34,14 +34,15 @@ build/offline/w3doffline --bench-gru build/offline/party_trained.w3gr 12 \
 
 | Suite | Result |
 |---|---|
-| `offline_test` (all pre-existing + AI 2.0) | **263 checks, 0 failed** |
+| `offline_test` (all pre-existing + AI 2.0 + W3SLM) | **268 checks, 0 failed** |
 | `tactical_gru_test` | **58 checks, 0 failed** |
 
 The pre-existing 208 checks (login, M3 fight, loot, party fight, save/migration/backup, W3NN
 golden vectors, P6/P7.2) still pass. The new checks cover the AI lifecycle, four personalities,
 directional relationships, event-driven changes, no time decay, emotion reactions, verified emotes,
 bounded event queue, conversation/episode memory, relationship/personality round-trips, profile
-isolation, torn-tail recovery, GRU integration and unpublish-on-leave.
+isolation, torn-tail recovery, GRU integration, SMSG_EMOTE delivery, and social-intent quality
+(a greeting must not receive a command acknowledgement).
 
 ### 2. W3GR format and parity
 
@@ -107,8 +108,26 @@ claimed**.
 The test checks that id 9999 is rejected by the resolver, that the world rejects it, and that
 `/cheer` (4), `/bow` (2) and `/cry` (18) are accepted.
 
-### 7. Static object sizes (PC layout)
+### 7. W3SLM / Brandon-Tiny feasibility
 
+The experimental conversational model is the full **Brandon-Tiny-10M-Instruct** checkpoint,
+exported to W3SLM v1 (INT8 weights, per-row scales, float activations, 192-token runtime KV cache,
+SentencePiece BPE). It is not included in the 32 MB AI core budget; it is an optional CIA-only
+feature.
+
+| Test | Result |
+|---|---|
+| PC golden prompt, INT8 C++ vs PyTorch float | 8/8 greedy tokens identical |
+| PC generation | ~600 tok/s |
+| Azahar standalone `.3dsx` | 3.36 tok/s, 337 ms/token |
+| Azahar **178 MB CIA**, in game | prefill 8.7 s; 18 tokens in 1.46 s; **11.65 tok/s** |
+| 124 MB `.3dsx` | model does not fit the application heap (skipped/failed); CIA only |
+
+The in-game test used `sdmc:/3ds/w3dproto/offline_chat.txt` -> `slm_reply.txt`. The reply quality of
+the base checkpoint is poor (repeats/persona drift); fine-tuning is the next step. The measured
+speed is emulator-only; real New 3DS timing still has to be recorded.
+
+### 8. Static object sizes (PC layout)
 | Object | Bytes |
 |---|---|
 | `TacticalPolicy` | 30 264 |

@@ -176,6 +176,7 @@ struct CastState {
     uint32_t spell = 0, startMs = 0, durMs = 0;   // durMs 0 = instant / unknown
     uint64_t target = 0;                           // SpellCastTargets unit / object (0 = itself / the ground)
     bool predicted = false;                        // 6.64: started by us on send (cast time from spells.txt), not yet confirmed by SMSG_SPELL_START
+    bool channel = false;                          // a channel (MSG_CHANNEL_START): the bar drains
 };
 
 // ---------------------------------------------------------------- items (stage 5.10)
@@ -597,7 +598,7 @@ public:
     Mover mover;
 
     struct Stats {
-        uint32_t teleports = 0, newWorlds = 0, speedChanges = 0, roots = 0, queries = 0, packetsOut = 0, flagAcks = 0, areaTriggers = 0;
+        uint32_t teleports = 0, newWorlds = 0, transportTransfersInferred = 0, speedChanges = 0, roots = 0, queries = 0, packetsOut = 0, flagAcks = 0, areaTriggers = 0;
         uint32_t addonMessages = 0;   // 6.99: SMSG_MESSAGECHAT in LANG_ADDON (not shown)
     } stats;
 
@@ -782,6 +783,7 @@ public:
     static uint32_t textEmoteId(const std::string& cmd);
     void textEmote(uint32_t textEmoteId, uint32_t nowMs);
     void setStandState(uint8_t state, uint32_t nowMs);
+    uint8_t standStateServer_ = 0;   // the last SMSG_STANDSTATE_UPDATE
     // Sound events for the client (audio.cpp names: "coin", "questaccept", "questcomplete", "whisper", "invite",
     // "mail"); the touch-screen UI drains them every frame.
     std::vector<const char*> sounds;
@@ -963,6 +965,7 @@ public:
     void inviteToGroup(const std::string& name, uint32_t nowMs);   // CMSG_GROUP_INVITE
     void answerGroupInvite(bool accept, uint32_t nowMs);           // CMSG_GROUP_ACCEPT / _DECLINE
     void leaveGroup(uint32_t nowMs);                   // CMSG_GROUP_DISBAND
+    void resetInstances(uint32_t nowMs);               // CMSG_RESET_INSTANCES (the dungeons you were in, not the raids you are bound to)
     void uninvite(const std::string& name, uint32_t nowMs);        // CMSG_GROUP_UNINVITE
     void promoteLeader(uint64_t guid, uint32_t nowMs); // CMSG_GROUP_SET_LEADER
     bool isLeader() const { return party.inGroup && party.leader == self_; }
@@ -1047,6 +1050,13 @@ public:
     struct SkillState { uint32_t id = 0; uint16_t value = 0, max = 0; int16_t tempBonus = 0, permBonus = 0; };
     std::vector<SkillState> playerSkills() const;        // the 128 skill slots of the player's fields, empty ones left out
     void unlearnSkill(uint32_t skill, uint32_t nowMs);   // CMSG_UNLEARN_SKILL (the server only allows the professions)
+    // CMSG_ZONEUPDATE when the zone under the character changes (the stock client sends it too)
+    void noteZone(uint32_t zone, uint32_t nowMs);
+    uint32_t zoneSent_ = 0;
+    // skinning: a looted corpse the server flagged skinnable (UNIT_FLAG_SKINNABLE) and the gathering spell we know
+    bool canSkin(const WorldObject& o) const;
+    const char* skinVerb(const WorldObject& o) const;   // Skin / Herb / Mine
+    void skin(uint64_t corpse, uint32_t nowMs);
     // ---- mail (UI stage 6)
     MailWindow mail;
     void openMailbox(uint64_t box, uint32_t nowMs);      // CMSG_GET_MAIL_LIST
@@ -1205,6 +1215,7 @@ private:
     // to attack stayed on. inCombat() counts that wish, so the client then sat in the combat stance, with the combat
     // controls and the Combat tab, until a relog. The spell id waits here until the target is in reach (game.cpp update).
     uint32_t attackAfterCast_ = 0;
+    uint32_t autoRepeat_ = 0;   // the Auto Shot / Shoot / Throw going on (pressed again: CMSG_CANCEL_AUTO_REPEAT_SPELL)
     uint32_t attackAfterCastMs_ = 0;   // when that deferral was made (it expires: the target may run away)
     bool followMoving_ = false;
     uint16_t attackError_ = 0;

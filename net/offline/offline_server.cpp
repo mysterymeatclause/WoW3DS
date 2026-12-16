@@ -29,8 +29,14 @@ enum : uint16_t {
     CMSG_ITEM_QUERY_SINGLE = 0x056, SMSG_ITEM_QUERY_SINGLE_RESPONSE = 0x058,
     CMSG_GAMEOBJECT_QUERY = 0x05E, SMSG_GAMEOBJECT_QUERY_RESPONSE = 0x05F,
     CMSG_CREATURE_QUERY = 0x060, SMSG_CREATURE_QUERY_RESPONSE = 0x061,
-    SMSG_GROUP_LIST = 0x07D, SMSG_PARTY_MEMBER_STATS = 0x07E,
+    CMSG_GROUP_INVITE = 0x06E, CMSG_GROUP_ACCEPT = 0x072, CMSG_GROUP_DECLINE = 0x073,
+    CMSG_GROUP_UNINVITE = 0x075, CMSG_GROUP_SET_LEADER = 0x078, CMSG_GROUP_DISBAND = 0x07B,
+    SMSG_GROUP_LIST = 0x07D, SMSG_PARTY_MEMBER_STATS = 0x07E, SMSG_PARTY_COMMAND_RESULT = 0x07F,
     CMSG_MESSAGECHAT = 0x095, SMSG_MESSAGECHAT = 0x096,
+    CMSG_INITIATE_TRADE = 0x116, CMSG_BEGIN_TRADE = 0x117, CMSG_BUSY_TRADE = 0x118,
+    CMSG_ACCEPT_TRADE = 0x11A, CMSG_UNACCEPT_TRADE = 0x11B, CMSG_CANCEL_TRADE = 0x11C,
+    CMSG_SET_TRADE_ITEM = 0x11D, CMSG_CLEAR_TRADE_ITEM = 0x11E, CMSG_SET_TRADE_GOLD = 0x11F,
+    SMSG_TRADE_STATUS = 0x120, SMSG_TRADE_STATUS_EXTENDED = 0x121,
     SMSG_EMOTE = 0x103,
     SMSG_UPDATE_OBJECT = 0x0A9,
     SMSG_ACTION_BUTTONS = 0x129, SMSG_INITIAL_SPELLS = 0x12A,
@@ -174,6 +180,24 @@ uint32_t wirePower(const Entity& e) {
     return (uint32_t)std::max<int32_t>(0, e.powerType == 1 ? e.power * 10 : e.power);
 }
 
+bool hordeRace(uint8_t race) {
+    return race == 2 || race == 5 || race == 6 || race == 8 || race == 9;   // orc, undead, tauren, troll, goblin
+}
+
+// The Horde counterpart of the built-in Alliance squad. Classes and roles are deliberately the
+// same as the pack templates: equipment, spells and progression stay valid when a Horde character
+// takes over an existing save.
+struct HordeCompanion { const char* name; uint8_t race, gender; };
+const HordeCompanion& hordeCompanion(int i) {
+    static const HordeCompanion squad[kMaxParty] = {
+        {"Grak", 2, 0},     // orc warrior, tank
+        {"Zuli", 8, 1},     // troll priest, healer
+        {"Morwen", 5, 1},   // undead mage, caster
+        {"Zekk", 8, 0},     // troll rogue, damage
+    };
+    return squad[i < 0 || i >= kMaxParty ? 0 : i];
+}
+
 uint32_t nativeDisplay(uint8_t race, uint8_t gender) {
     switch (race) {
         case 1: return 49u + gender;   // human
@@ -255,6 +279,28 @@ void OfflineSession::defaultPlayer() {
     p.o = data_ ? data_->spawnO : 0;
 }
 
+void OfflineSession::applyCompanionSquad() {
+    if (!data_) return;
+    const bool horde = hordeRace(save_.player.race);
+    for (int i = 0; i < kMaxParty; ++i) {
+        CharacterProfile& b = save_.bots[(size_t)i];
+        const BotTemplate& t = data_->bots[(size_t)i];
+        if (horde) {
+            const HordeCompanion& h = hordeCompanion(i);
+            b.name = h.name;
+            b.race = h.race;
+            b.gender = h.gender;
+        } else {
+            b.name = t.name;
+            b.race = t.race;
+            b.gender = t.gender;
+        }
+        b.used = true;
+        b.isBot = true;
+        b.role = (uint8_t)t.role;
+    }
+}
+
 bool OfflineSession::open(std::string& err) {
     if (!data_) { err = "no offline world data"; return false; }
     save_ = OfflineSaveData();
@@ -331,6 +377,7 @@ bool OfflineSession::open(std::string& err) {
             b.z = data_->spawnZ;
         }
     }
+    applyCompanionSquad();
     refreshCharacters();
     opened_ = true;
     err.clear();
@@ -437,12 +484,20 @@ bool OfflineSession::enterWorld(uint64_t guid, uint32_t nowMs, float pos[3], flo
     inWorld_ = true;
     incoming_.clear();
     outgoing_.clear();
+    tradeOpen_ = false;
+    tradeBot_ = -1;
+    tradeGold_ = 0;
+    tradeWeAccepted_ = tradeTheyAccepted_ = false;
+    for (uint64_t& id : tradeItems_) id = 0;
+    applyCompanionSquad();
     world_.reset(nowMs, save_.seed, save_.player, save_.bots, true);
+    world_.setPartyMask(save_.companionMask, nowMs);
     lastPartyStats_ = 0;
     lastMoveSend_ = 0;
     lastSave_ = nowMs;
     partyHash_ = 0;
     lastPartyFull_ = 0;
+    lastPartyMask_ = world_.partyMask();
     world_.setLootSettings(save_.loot);
     // P6: restore the persisted item registry (or seed the templates' starting gear on a new save),
     // then synchronize companion levels and derived stats.
@@ -477,12 +532,24 @@ bool OfflineSession::enterWorld(uint64_t guid, uint32_t nowMs, float pos[3], flo
     // The AI lifecycle starts with the world: personality/relationship/memory sidecars are tied
     // to this save path and this profile key, and every GRU hidden state starts at zero.
     ai_.setTactical(tacticalLoaded_ ? &tactical_ : nullptr);
+    ai_.setSlm(slmLoaded_ ? &slm_ : nullptr);
     {
         std::string aiErr;
         ai_.begin(world_, savePath_.c_str(), profileKey_.c_str(), nowMs, &aiErr);
         if (!aiErr.empty()) lastError_ = aiErr;
     }
     loginPackets(nowMs);
+#ifdef __3DS__
+    // Debug hook for automated emulator tests: sdmc:/3ds/w3dproto/offline_chat.txt contains one
+    // free-form player line. It is consumed once and answered asynchronously by the SLM.
+    if (FILE* cf = std::fopen("sdmc:/3ds/w3dproto/offline_chat.txt", "rb")) {
+        char buf[160] = {};
+        const size_t n = std::fread(buf, 1, sizeof(buf) - 1, cf);
+        std::fclose(cf);
+        std::remove("sdmc:/3ds/w3dproto/offline_chat.txt");
+        if (n > 0 && buf[0]) ai_.requestChatReply(world_, 0, std::string(buf), nowMs);
+    }
+#endif
     return true;
 }
 
@@ -493,6 +560,7 @@ void OfflineSession::syncProfiles() {
     for (int i = 0; i < kMaxParty; ++i) save_.bots[(size_t)i] = world_.botProfile(i);
     save_.quests = world_.questLog();
     save_.completedQuests = world_.completedQuests();
+    save_.companionMask = world_.partyMask();
     save_.commands.tank = world_.bot(0) ? world_.bot(0)->tacticalMode : 1;
     save_.commands.healer = world_.bot(1) ? world_.bot(1)->tacticalMode : 1;
     save_.commands.dps1 = world_.bot(2) ? world_.bot(2)->tacticalMode : 1;
@@ -534,6 +602,7 @@ void OfflineSession::leaveWorld() {
         fclose(f);
     }
     inWorld_ = false;
+    closeTrade(false);
     world_.clearEvents();
     setTacticalPolicy(nullptr);   // keep the loaded model, but no decisions outside the world
 }
@@ -543,6 +612,15 @@ bool OfflineSession::loadTacticalModel(const char* path) {
     setTacticalPolicy(tacticalLoaded_ ? &tactical_ : nullptr);
     if (tacticalLoaded_) tactical_.resetStates();
     return tacticalLoaded_;
+}
+
+bool OfflineSession::loadSpeechModel(const char* path) {
+    std::string err;
+    slmLoaded_ = path && slm_.load(path, &err);
+    if (!slmLoaded_) slm_.clear();   // never keep a half-loaded 11 MB blob in the game heap
+    ai_.setSlm(slmLoaded_ ? &slm_ : nullptr);
+    if (!slmLoaded_) lastError_ = err.empty() ? "speech model unavailable" : err;
+    return slmLoaded_;
 }
 
 // ---------------------------------------------------------------- packet plumbing
@@ -726,11 +804,14 @@ void OfflineSession::handleItemAction(uint16_t op, const Bytes& data, uint32_t n
 }
 
 void OfflineSession::sendPartyList() {
+    uint32_t n = 0;
+    for (int i = 0; i < kMaxParty; ++i) if (world_.companionInParty(i)) ++n;
     Writer w;
     w.u8(0);       // not a raid
     w.u8(0);       // our subgroup / assistant
-    w.u32(kMaxParty);
+    w.u32(n);
     for (int i = 0; i < kMaxParty; ++i) {
+        if (!world_.companionInParty(i)) continue;
         const CharacterProfile& b = world_.botProfile(i);
         w.cstr(b.name);
         w.u64(b.guid);
@@ -747,6 +828,7 @@ void OfflineSession::sendPartyList() {
 
 void OfflineSession::sendPartyStats() {
     for (int i = 0; i < kMaxParty; ++i) {
+        if (!world_.companionInParty(i)) continue;
         const Entity* b = world_.bot(i);
         if (!b) continue;
         Writer w;
@@ -1638,14 +1720,39 @@ void OfflineSession::handleChat(const Bytes& data, uint32_t nowMs) {
     if (type == 6 || type == 14) { to = r.cstr(); text = r.cstr(); }
     else text = r.cstr();
     if (r.bad) return;
+    const auto t0Ref = std::chrono::steady_clock::now();
+    auto slmSocial = [&](uint8_t chatType) -> bool {
+        if (!slmLoaded_ || text.empty()) return false;
+        const PartyParse p = world_.brain().parse(text, world_);
+        const bool social = p.intent == PartyIntent::Greet || p.intent == PartyIntent::Chat ||
+                            p.intent == PartyIntent::Joke || p.intent == PartyIntent::Thanks ||
+                            p.intent == PartyIntent::Unknown;
+        if (!social) return false;
+        int who = p.who;
+        if (who < 0 || who >= kMaxParty) who = 0;   // one default speaker keeps the prefix KV warm
+        // If a previous answer is still generating, CompanionAI queues this line instead of
+        // dropping it.
+        ai_.requestChatReply(world_, who, text, nowMs);
+        stats.lastChatMs = (float)std::chrono::duration<double, std::milli>(
+                               std::chrono::steady_clock::now() - t0Ref).count();
+        sendChat(chatType, playerGuid_, text);
+        return true;
+    };
     if (type == 1) {   // party
-        const auto t0 = std::chrono::steady_clock::now();
+        // Management commands must run before the conversational model: /p invite, /p kick and
+        // /p group are commands even when the SLM is loaded.
+        if (world_.handleGroupChat(text, nowMs)) {
+            sendChat(0x01, playerGuid_, text);
+            return;
+        }
+        if (slmSocial(0x01)) return;
         world_.handlePartyChat(text, nowMs);
         // Archive the player turn and the companion reply before the next frame.
         ai_.pump(world_, nowMs);
-        stats.lastChatMs = (float)std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        stats.lastChatMs = (float)std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0Ref).count();
         sendChat(0x01, playerGuid_, text);
     } else if (type == 0) {   // say (local echo: there are no other players)
+        if (slmSocial(0x00)) return;
         sendChat(0x00, playerGuid_, text);
     }
 }
@@ -1713,6 +1820,241 @@ void OfflineSession::handleQuery(uint16_t op, const Bytes& data, uint32_t nowMs)
         case CMSG_SET_SELECTION: target_ = r.u64(); break;
         default: break;
     }
+}
+
+// ---------------------------------------------------------------- dynamic group
+int OfflineSession::findCompanionByName(const std::string& name) const {
+    for (int i = 0; i < kMaxParty; ++i)
+        if (caseInsensitiveEqual(world_.botProfile(i).name, name)) return i;
+    return -1;
+}
+
+void OfflineSession::handleGroup(uint16_t op, const Bytes& data, uint32_t nowMs) {
+    Reader r(data);
+    auto result = [&](uint32_t operation, const std::string& name, uint32_t code) {
+        Writer w;
+        w.u32(operation);
+        w.cstr(name);
+        w.u32(code);
+        send(SMSG_PARTY_COMMAND_RESULT, w.b);
+    };
+    if (op == CMSG_GROUP_INVITE) {
+        const std::string name = r.cstr();
+        if (r.bad || name.empty()) return;
+        const int i = findCompanionByName(name);
+        if (i < 0) { result(0, name, 1); return; }                 // cannot find
+        if (world_.companionInParty(i)) { result(0, name, 4); return; }   // already in a group
+        world_.inviteCompanion(i, nowMs);
+        lastPartyMask_ = world_.partyMask();
+        sendPartyList();
+        sendPartyStats();
+        result(0, name, 0);
+        return;
+    }
+    if (op == CMSG_GROUP_UNINVITE) {
+        const std::string name = r.cstr();
+        if (r.bad || name.empty()) return;
+        const int i = findCompanionByName(name);
+        if (i < 0) { result(1, name, 1); return; }
+        if (!world_.companionInParty(i)) { result(1, name, 2); return; }  // not in your party
+        world_.dismissCompanion(i, nowMs);
+        lastPartyMask_ = world_.partyMask();
+        sendPartyList();
+        sendPartyStats();
+        result(1, name, 0);
+        return;
+    }
+    if (op == CMSG_GROUP_DISBAND) {
+        for (int i = 0; i < kMaxParty; ++i) world_.dismissCompanion(i, nowMs);
+        lastPartyMask_ = world_.partyMask();
+        sendPartyList();
+        sendPartyStats();
+        return;
+    }
+    if (op == CMSG_GROUP_SET_LEADER) {
+        const uint64_t guid = r.u64();
+        std::string name;
+        for (int i = 0; i < kMaxParty; ++i)
+            if (world_.botProfile(i).guid == guid) name = world_.botProfile(i).name;
+        result(2, name, 6);   // the player always remains the offline group leader
+        return;
+    }
+    // GROUP_ACCEPT / GROUP_DECLINE need no answer: companions are invited instantly.
+}
+
+// ---------------------------------------------------------------- trade with companions
+void OfflineSession::sendTradeStatus(uint32_t status) {
+    Writer w;
+    w.u32(status);
+    send(SMSG_TRADE_STATUS, w.b);
+}
+
+void OfflineSession::sendTradeOffer(bool theirs, uint32_t nowMs) {
+    (void)nowMs;
+    Writer w;
+    w.u8(theirs ? 1 : 0);
+    w.u32(0);
+    w.u32(0);
+    w.u32(theirs ? 0 : tradeGold_);
+    w.u32(0);   // spell on the lowest slot
+    for (int slot = 0; slot < 7; ++slot) {
+        w.u8((uint8_t)slot);
+        uint32_t entry = 0, display = 0, count = 0;
+        if (!theirs) {
+            const ItemInstance* it = world_.item(tradeItems_[slot]);
+            const ItemTemplate* t = (it && data_) ? data_->item(it->entry) : nullptr;
+            if (it && t) {
+                entry = it->entry;
+                display = t->displayId;
+                count = it->count ? it->count : 1;
+            }
+        }
+        w.u32(entry);
+        w.u32(display);
+        w.u32(count);
+        w.u32(0);   // wrapped
+        w.u64(0);   // gift creator
+        w.u32(0);   // enchantment
+        w.u64(0);   // creator
+        for (int k = 0; k < 6; ++k) w.u32(0);
+    }
+    send(SMSG_TRADE_STATUS_EXTENDED, w.b);
+}
+
+void OfflineSession::closeTrade(bool notify) {
+    if (!tradeOpen_) return;
+    tradeOpen_ = false;
+    tradeBot_ = -1;
+    tradeGold_ = 0;
+    tradeWeAccepted_ = tradeTheyAccepted_ = false;
+    for (uint64_t& id : tradeItems_) id = 0;
+    if (notify) sendTradeStatus(3);   // TRADE_STATUS_CANCELED
+}
+
+void OfflineSession::finishTrade(uint32_t nowMs) {
+    if (!tradeOpen_ || tradeBot_ < 0 || tradeBot_ >= kMaxParty) { closeTrade(false); return; }
+    Entity* p = world_.player();
+    if (!p) { closeTrade(false); return; }
+    const int owner = 1 + tradeBot_;
+    // The bags must have room for every offered item; otherwise nothing moves.
+    int moving = 0;
+    for (int slot = 0; slot < 7; ++slot) {
+        const ItemInstance* it = world_.item(tradeItems_[slot]);
+        if (!it || it->owner != 0 || it->equipped) { if (tradeItems_[slot]) { closeTrade(true); return; } }
+        if (tradeItems_[slot]) ++moving;
+    }
+    int freeSlots = 0;
+    const CharacterProfile& bp = world_.botProfile(tradeBot_);
+    for (int i = 0; i < kBagSlots; ++i) if (!bp.bagIds[(size_t)i]) ++freeSlots;
+    if (moving > freeSlots) {
+        closeTrade(false);
+        sendChat(0x0A, 0, bp.name + " has no room for that trade.");
+        sendInventory();
+        return;
+    }
+    uint32_t gold = tradeGold_;
+    if (gold > p->money) gold = p->money;
+    for (int slot = 0; slot < 7; ++slot) {
+        if (!tradeItems_[slot]) continue;
+        if (!world_.transferItem(tradeItems_[slot], owner, nowMs)) {
+            closeTrade(false);
+            sendChat(0x0A, 0, "The trade could not be completed.");
+            sendInventory();
+            return;
+        }
+    }
+    if (gold) {
+        p->money -= gold;
+        if (Entity* b = world_.bot(tradeBot_)) b->money += gold;
+        world_.syncProfileFromEntity(1 + tradeBot_);
+    }
+    closeTrade(false);
+    sendTradeStatus(8);   // TRADE_STATUS_COMPLETE
+    sendSelfFields();
+    sendInventory();
+}
+
+void OfflineSession::handleTrade(uint16_t op, const Bytes& data, uint32_t nowMs) {
+    Reader r(data);
+    if (op == CMSG_INITIATE_TRADE) {
+        const uint64_t guid = r.u64();
+        if (r.bad) return;
+        int found = -1;
+        for (int i = 0; i < kMaxParty; ++i)
+            if (world_.bot(i) && world_.bot(i)->guid == guid) found = i;
+        if (found < 0) { sendTradeStatus(6); return; }   // no trade target
+        tradeOpen_ = true;
+        tradeBot_ = found;
+        tradeGold_ = 0;
+        tradeWeAccepted_ = false;
+        tradeTheyAccepted_ = true;   // companions always accept
+        for (uint64_t& id : tradeItems_) id = 0;
+        sendTradeStatus(2);          // the window opens without a second confirmation
+        sendTradeOffer(false, nowMs);
+        sendTradeOffer(true, nowMs);
+        sendTradeStatus(4);          // the companion has accepted
+        return;
+    }
+    if (op == CMSG_SET_TRADE_ITEM) {
+        const uint8_t slot = r.u8(), bag = r.u8(), invSlot = r.u8();
+        if (r.bad || !tradeOpen_ || slot >= 7) return;
+        const uint64_t id = playerItemId(bag, invSlot);
+        const ItemInstance* it = world_.item(id);
+        if (!it || it->owner != 0 || it->equipped) return;
+        for (int k = 0; k < 7; ++k) if (k != slot && tradeItems_[k] == id) return;
+        tradeItems_[slot] = id;
+        if (tradeWeAccepted_) {
+            tradeWeAccepted_ = false;
+            sendTradeStatus(7);
+            sendTradeStatus(4);   // the companion re-accepts at once
+        }
+        sendTradeOffer(false, nowMs);
+        return;
+    }
+    if (op == CMSG_CLEAR_TRADE_ITEM) {
+        const uint8_t slot = r.u8();
+        if (r.bad || !tradeOpen_ || slot >= 7) return;
+        tradeItems_[slot] = 0;
+        if (tradeWeAccepted_) {
+            tradeWeAccepted_ = false;
+            sendTradeStatus(7);
+            sendTradeStatus(4);
+        }
+        sendTradeOffer(false, nowMs);
+        return;
+    }
+    if (op == CMSG_SET_TRADE_GOLD) {
+        const uint32_t copper = r.u32();
+        if (r.bad || !tradeOpen_) return;
+        Entity* p = world_.player();
+        tradeGold_ = p ? std::min(copper, p->money) : 0;
+        if (tradeWeAccepted_) {
+            tradeWeAccepted_ = false;
+            sendTradeStatus(7);
+            sendTradeStatus(4);
+        }
+        sendTradeOffer(false, nowMs);
+        return;
+    }
+    if (op == CMSG_ACCEPT_TRADE) {
+        r.u32();
+        if (!tradeOpen_ || tradeBot_ < 0) return;
+        tradeWeAccepted_ = true;
+        tradeTheyAccepted_ = true;
+        finishTrade(nowMs);
+        return;
+    }
+    if (op == CMSG_UNACCEPT_TRADE) {
+        if (!tradeOpen_) return;
+        tradeWeAccepted_ = tradeTheyAccepted_ = false;
+        sendTradeStatus(7);
+        return;
+    }
+    if (op == CMSG_CANCEL_TRADE) {
+        closeTrade(false);   // our client has already closed its side
+        return;
+    }
+    // BEGIN_TRADE / BUSY_TRADE need no server-side state offline.
 }
 
 // ---------------------------------------------------------------- events -> packets
@@ -2155,6 +2497,15 @@ void OfflineSession::update(uint32_t nowMs) {
                 handleItemAction(op, p.second, nowMs);
                 break;
             case CMSG_MESSAGECHAT: handleChat(p.second, nowMs); break;
+            case CMSG_GROUP_INVITE: case CMSG_GROUP_ACCEPT: case CMSG_GROUP_DECLINE:
+            case CMSG_GROUP_UNINVITE: case CMSG_GROUP_SET_LEADER: case CMSG_GROUP_DISBAND:
+                handleGroup(op, p.second, nowMs);
+                break;
+            case CMSG_INITIATE_TRADE: case CMSG_BEGIN_TRADE: case CMSG_BUSY_TRADE:
+            case CMSG_ACCEPT_TRADE: case CMSG_UNACCEPT_TRADE: case CMSG_CANCEL_TRADE:
+            case CMSG_SET_TRADE_ITEM: case CMSG_CLEAR_TRADE_ITEM: case CMSG_SET_TRADE_GOLD:
+                handleTrade(op, p.second, nowMs);
+                break;
             case CMSG_QUEST_QUERY: case CMSG_QUESTGIVER_STATUS_QUERY: case CMSG_QUESTGIVER_HELLO:
             case CMSG_QUESTGIVER_QUERY_QUEST: case CMSG_QUESTGIVER_ACCEPT_QUEST: case CMSG_QUESTGIVER_COMPLETE_QUEST:
             case CMSG_QUESTGIVER_REQUEST_REWARD: case CMSG_QUESTGIVER_CHOOSE_REWARD: case CMSG_QUESTLOG_REMOVE_QUEST:
@@ -2195,8 +2546,14 @@ void OfflineSession::update(uint32_t nowMs) {
     sendMovementToClient(nowMs);
     if (nowMs - lastPartyStats_ >= 1000) {
         lastPartyStats_ = nowMs;
+        const uint8_t mask = world_.partyMask();
+        if (mask != lastPartyMask_) {   // a /p invite, /p kick or the social screen changed the group
+            lastPartyMask_ = mask;
+            sendPartyList();
+        }
         uint32_t h = 2166136261u;
         for (int i = 0; i < kMaxParty; ++i) {
+            if (!world_.companionInParty(i)) continue;
             const Entity* b = world_.bot(i);
             if (!b) continue;
             h = (h ^ (uint32_t)b->hp) * 16777619u;

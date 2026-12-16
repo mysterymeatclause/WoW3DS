@@ -19,9 +19,9 @@ namespace {
 constexpr uint32_t kDecisionMs = 200;      // 5 tactical decisions per second per bot
 constexpr float kPi = 3.14159265f;
 
-const Entity* botAt(const World& w, int i) { return w.bot(i); }
-const Entity* tankOf(const World& w) { return w.bot(0); }
-const Entity* healerOf(const World& w) { return w.bot(1); }
+const Entity* botAt(const World& w, int i) { return w.companionInParty(i) ? w.bot(i) : nullptr; }
+const Entity* tankOf(const World& w) { return w.companionInParty(0) ? w.bot(0) : nullptr; }
+const Entity* healerOf(const World& w) { return w.companionInParty(1) ? w.bot(1) : nullptr; }
 
 float dist2d(float ax, float ay, float bx, float by) {
     const float dx = ax - bx, dy = ay - by;
@@ -137,7 +137,7 @@ uint64_t chooseTarget(const World& w, const Entity& bot, uint32_t nowMs) {
     if (uint64_t a = attackerOf(&bot)) return a;
     if (const Entity* p = w.player()) if (uint64_t a = attackerOf(p)) return a;
     for (int i = 0; i < kMaxParty; ++i)
-        if (const Entity* ally = w.bot(i)) if (uint64_t a = attackerOf(ally)) return a;
+        if (const Entity* ally = botAt(w, i)) if (uint64_t a = attackerOf(ally)) return a;
     if (bot.behavior == 1) {
         // Defensive: hold until the player or the tank is already fighting something.
         const Entity* p = w.player();
@@ -252,7 +252,7 @@ void buildFeatures(const World& w, const Entity& bot, TacticalFeatures& f, uint3
     f.set(9, (float)[&] {
         int n = 0;
         if (w.player() && w.player()->victim) ++n;
-        for (int i = 0; i < kMaxParty; ++i) { const Entity* b = w.bot(i); if (b && b->alive() && b->victim) ++n; }
+        for (int i = 0; i < kMaxParty; ++i) { const Entity* b = botAt(w, i); if (b && b->alive() && b->victim) ++n; }
         return n;
     }() / 4.0f);
     f.set(10, enemyCasting ? 1.0f : 0.0f);
@@ -302,7 +302,7 @@ void buildFeatures(const World& w, const Entity& bot, TacticalFeatures& f, uint3
         if (dist2d(bot.x, bot.y, e->x, e->y) <= 30.0f) ++cohesive;
     };
     countNear(p);
-    for (int i = 0; i < kMaxParty; ++i) countNear(w.bot(i));
+    for (int i = 0; i < kMaxParty; ++i) countNear(botAt(w, i));
     float slotX = bot.x, slotY = bot.y;
     formationSlot(w, bot, &slotX, &slotY);
     const float slotErr = target ? 0.0f : dist2d(bot.x, bot.y, slotX, slotY);

@@ -40,7 +40,7 @@ $N/game_friends.cpp $N/game_services.cpp $N/game_mail.cpp $N/game_auction.cpp $N
 $N/tables.cpp $N/offline/offline_data.cpp $N/offline/offline_stream.cpp $N/offline/offline_world.cpp $N/offline/offline_bots.cpp \
 $N/offline/offline_nn.cpp $N/offline/offline_save.cpp $N/offline/offline_server.cpp \
 $N/offline/offline_items.cpp $N/offline/offline_commands.cpp $N/offline/party_lang.cpp $N/offline/party_brain.cpp \
-$N/offline/tactical_gru.cpp $N/offline/companion_ai.cpp \
+$N/offline/tactical_gru.cpp $N/offline/companion_ai.cpp $N/offline/slm/brandon_slm.cpp \
 $N/offline/events/world_event.cpp $N/offline/movement/human_movement.cpp \
 $N/offline/movement/party_formation.cpp $N/offline/personality/companion_personality.cpp \
 $N/offline/personality/relationship_engine.cpp $N/offline/emotions/emotion_engine.cpp \
@@ -51,6 +51,8 @@ echo "== building the offline test and tools"
 $CXX -std=c++20 -O1 -g -Wall -Wextra -I "$N" "$N/tests/offline_test.cpp" $SRC -o "$OUT/offline_test$EXE" $LIBS
 $CXX -std=c++20 -O1 -g -Wall -Wextra -I "$N" "$N/tests/tactical_gru_test.cpp" \
      $N/offline/tactical_gru.cpp -o "$OUT/tactical_gru_test$EXE" $LIBS
+$CXX -std=c++20 -O2 -Wall -Wextra -I "$N" "$N/tools/brandon_bench.cpp" \
+     $N/offline/slm/brandon_slm.cpp -o "$OUT/brandon_bench$EXE" $LIBS
 $CXX -std=c++20 -O2 -Wall -Wextra -I "$N" "$N/tools/w3doffline.cpp" $SRC -o "$OUT/w3doffline$EXE" $LIBS
 
 echo "== exporting the sample world pack"

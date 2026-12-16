@@ -44,6 +44,7 @@ static std::string g_langPath = "build/offline/party_en.w3lang";
 static std::string g_turtlePack = "build/offline/offline_sample_turtle.w3do";
 static std::string g_gruPath = "build/offline/party.w3gr";
 static std::string g_gruGolden = "build/offline/party.w3gr.golden";
+static std::string g_slmPath = "build/offline/party_slm.w3slm";
 #define CHECK(c, ...) do { if (c) { ++g_ok; if (g_verbose) { std::printf("ok %d\n", __LINE__); std::fflush(stdout); } } else { ++g_fail; std::printf("FAIL line %d: ", __LINE__); std::printf(__VA_ARGS__); std::printf("\n"); std::fflush(stdout); } } while (0)
 
 namespace {
@@ -195,6 +196,7 @@ int main(int argc, char** argv) {
     g_turtlePack = argc > 4 ? argv[4] : "build/offline/offline_sample_turtle.w3do";
     g_gruPath = argc > 5 ? argv[5] : "build/offline/party.w3gr";
     g_gruGolden = argc > 6 ? argv[6] : "build/offline/party.w3gr.golden";
+    g_slmPath = argc > 7 ? argv[7] : "build/offline/party_slm.w3slm";
     const char* savePath = "offline_test_save.w3d";
     remove(savePath);
     remove("offline_test_save.w3d.bak");
@@ -900,6 +902,47 @@ int main(int argc, char** argv) {
         bool pct = false;
         for (const ChatLine& l : n.gs.chat) pct = pct || l.text.find("%") != std::string::npos;
         CHECK(pct, "mana answer is grounded in the real value");
+        // A greeting must be a greeting: the tiny model used to answer "Hi" with "On it.".
+        n.gs.chat.clear();
+        n.gs.sendTyped("/p Hi", n.now);
+        n.run(400);
+        {
+            bool greeted = false, acked = false;
+            std::string got;
+            for (const ChatLine& l : n.gs.chat) {
+                if (got.empty()) got = l.text;
+                greeted = greeted || l.text.find("here") != std::string::npos ||
+                          l.text.find("Hello") != std::string::npos ||
+                          l.text.find("hello") != std::string::npos ||
+                          l.text.find("good to see") != std::string::npos ||
+                          l.text.find("welcome") != std::string::npos ||
+                          l.text.find("morning") != std::string::npos ||
+                          l.text.find("evening") != std::string::npos ||
+                          l.text.find("day") != std::string::npos;
+                acked = acked || l.text.find("On it") != std::string::npos ||
+                        l.text.find("Understood") != std::string::npos;
+            }
+            CHECK(greeted && !acked, "a greeting gets a greeting, not a command ack (%s)", got.c_str());
+        }
+        n.gs.chat.clear();
+        n.gs.sendTyped("/p thanks", n.now);
+        n.run(400);
+        {
+            bool thanked = false, acked = false;
+            std::string got;
+            for (const ChatLine& l : n.gs.chat) {
+                if (got.empty()) got = l.text;
+                thanked = thanked || l.text.find("welcome") != std::string::npos ||
+                          l.text.find("glad") != std::string::npos ||
+                          l.text.find("anytime") != std::string::npos ||
+                          l.text.find("pleasure") != std::string::npos ||
+                          l.text.find("here for") != std::string::npos ||
+                          l.text.find("course") != std::string::npos;
+                acked = acked || l.text.find("On it") != std::string::npos ||
+                        l.text.find("Understood") != std::string::npos;
+            }
+            CHECK(thanked && !acked, "thanks gets a social reply, not a command ack (%s)", got.c_str());
+        }
         // Natural group command.
         n.gs.sendTyped("/p Everyone, fall back.", n.now);
         n.run(300);
@@ -1337,6 +1380,42 @@ int main(int argc, char** argv) {
         remove("offline_ai.w3d.aimem"); remove("offline_ai.w3d.aimem.tmp"); remove("offline_ai.w3d.aimem.corrupt");
         remove("offline_ai.w3d.rel"); remove("offline_ai.w3d.rel.bak"); remove("offline_ai.w3d.rel.tmp");
         remove("offline_ai.w3d.per"); remove("offline_ai.w3d.per.bak"); remove("offline_ai.w3d.per.tmp");
+    }
+
+    // ---------------------------------------------------------------- 11. W3SLM free-form chat
+    {
+        Harness s;
+        std::string serr;
+        CHECK(s.start(data, "offline_slm.w3d", serr), "SLM chat session: %s", serr.c_str());
+        if (fileExists(g_slmPath.c_str())) {
+            CHECK(s.session.loadSpeechModel(g_slmPath.c_str()), "W3SLM loads inside OfflineSession");
+            s.gs.chat.clear();
+            s.gs.sendTyped("/p Hi", s.now);
+            s.run(4000);
+            bool replied = false;
+            std::string line;
+            for (const ChatLine& l : s.gs.chat) {
+                if (l.text.empty() || l.text == "Hi") continue;
+                replied = true;
+                line = l.text;
+            }
+            CHECK(replied, "the SLM produced a free-form reply (%s)", line.c_str());
+            s.gs.chat.clear();
+            s.gs.sendTyped("/p How are you?", s.now);
+            s.run(4000);
+            bool replied2 = false;
+            for (const ChatLine& l : s.gs.chat)
+                if (!l.text.empty() && l.text != "How are you?") replied2 = true;
+            CHECK(replied2, "the SLM answers a second line");
+            CHECK(s.session.speechModel().prefixCached(),
+                  "the second reply reused the cached ChatML system prefix");
+        } else {
+            std::printf("NOTE: W3SLM missing (%s); free-form SLM check skipped\n", g_slmPath.c_str());
+        }
+        remove("offline_slm.w3d"); remove("offline_slm.w3d.bak");
+        remove("offline_slm.w3d.aimem"); remove("offline_slm.w3d.aimem.tmp");
+        remove("offline_slm.w3d.rel"); remove("offline_slm.w3d.rel.bak");
+        remove("offline_slm.w3d.per"); remove("offline_slm.w3d.per.bak");
     }
 
     std::printf("OFFLINE CORE: %d checks, %d failed -> %s\n", g_ok + g_fail, g_fail, g_fail ? "FAIL" : "PASS");

@@ -22,6 +22,7 @@
 #include "companion_ai.hpp"
 #include "offline_core.hpp"
 #include "offline_save.hpp"
+#include "slm/brandon_slm.hpp"
 #include "tactical_gru.hpp"
 
 namespace w3n {
@@ -60,6 +61,11 @@ public:
     // Utility AI fallbacks remain active when the file is missing or invalid.
     bool loadTacticalModel(const char* path);
     bool tacticalLoaded() const { return tacticalLoaded_; }
+    // Optional Brandon-Tiny W3SLM conversational model. Free-form player chat uses it when ready;
+    // commands, facts and combat lines stay deterministic.
+    bool loadSpeechModel(const char* path);
+    bool speechModelLoaded() const { return slmLoaded_; }
+    BrandonSLM& speechModel() { return slm_; }
     const OfflineSaveData& saveData() const { return save_; }
     const std::string& lastError() const { return lastError_; }    void setGroundQuery(bool (*fn)(float, float, float, float*)) { world_.setGroundQuery(fn); }
     void setSink(PacketSink s) { sink_ = std::move(s); }
@@ -109,6 +115,17 @@ private:
     void handleChat(const Bytes& data, uint32_t nowMs);
     void handleDeath(uint16_t op, const Bytes& data, uint32_t nowMs);
     void handleQuery(uint16_t op, const Bytes& data, uint32_t nowMs);
+    // Dynamic group: invite a companion by name, kick it, or disband the whole group.
+    void handleGroup(uint16_t op, const Bytes& data, uint32_t nowMs);
+    int findCompanionByName(const std::string& name) const;
+    // Trade with a companion. Companions always accept, so the window opens immediately.
+    void handleTrade(uint16_t op, const Bytes& data, uint32_t nowMs);
+    void closeTrade(bool notify);
+    void sendTradeStatus(uint32_t status);
+    void sendTradeOffer(bool theirs, uint32_t nowMs);
+    void finishTrade(uint32_t nowMs);
+    // The Horde squad shares the Alliance classes and roles, so equipment/progression stay valid.
+    void applyCompanionSquad();
     uint64_t playerItemId(uint8_t bag, uint8_t slot) const;
     void handleItemAction(uint16_t op, const Bytes& data, uint32_t nowMs);
     // P6-I: quest givers, quest log and the vendor window.
@@ -136,6 +153,8 @@ private:
     CompanionAI ai_;
     TacticalPolicy tactical_;
     bool tacticalLoaded_ = false;
+    BrandonSLM slm_;
+    bool slmLoaded_ = false;
     std::vector<std::pair<uint16_t, Bytes>> incoming_;
     std::vector<std::pair<uint16_t, Bytes>> outgoing_;
     PacketSink sink_;
@@ -148,6 +167,13 @@ private:
     uint64_t lootGuid_ = 0;
     uint32_t lastPartyStats_ = 0, lastMoveSend_ = 0, lastSave_ = 0;
     uint32_t partyHash_ = 0, lastPartyFull_ = 0;
+    uint8_t lastPartyMask_ = 0;
+    // Trade window with one companion. Item ids are the authoritative instances; the client only
+    // sees their wire slots.
+    bool tradeOpen_ = false, tradeWeAccepted_ = false, tradeTheyAccepted_ = false;
+    int tradeBot_ = -1;
+    uint64_t tradeItems_[7] = {};
+    uint32_t tradeGold_ = 0;
     bool saveWarned_ = false;
     uint32_t lastInventoryItems_ = 0;  // a cheap change detector for the bag sync
     std::string lastError_;

@@ -9,6 +9,10 @@
 #include "tactical_gru.hpp"
 #include "movement/human_movement.hpp"
 #include "emotions/emote_resolver.hpp"
+#include "slm/brandon_slm.hpp"
+#ifdef __3DS__
+#include <3ds.h>
+#endif
 
 namespace w3n {
 namespace offline {
@@ -75,6 +79,7 @@ std::string creatureName(const World& w, uint32_t entry) {
 bool partyInCombat(const World& w) {
     if (const Entity* p = w.player()) if (p->victim) return true;
     for (int i = 0; i < kMaxParty; ++i) {
+        if (!w.companionInParty(i)) continue;
         const Entity* b = w.bot(i);
         if (b && b->victim) return true;
     }
@@ -95,6 +100,15 @@ bool CompanionAI::begin(World& w, const char* savePath, const char* profileKey, 
     musingTurn_ = 0;
     std::memset(heals_, 0, sizeof heals_);
     std::memset(rescues_, 0, sizeof rescues_);
+    chatPending_ = false;
+    chatWho_ = -1;
+    chatReply_.clear();
+    chatSuffix_.clear();
+    chatQueuedText_.clear();
+    chatQueuedWho_ = -1;
+    chatThreadDone_ = false;
+    chatThreadStarted_ = false;
+    chatThread_ = nullptr;
     lastError_.clear();
 
     people_.configure(w);
@@ -121,6 +135,20 @@ bool CompanionAI::begin(World& w, const char* savePath, const char* profileKey, 
 void CompanionAI::end(World& w) {
     (void)w;
     if (!active_) return;
+#ifdef __3DS__
+    if (chatThreadStarted_ && chatThread_) {
+        if (!chatThreadDone_.load()) threadJoin((Thread)chatThread_, U64_MAX);
+        threadFree((Thread)chatThread_);
+        chatThread_ = nullptr;
+    }
+#endif
+    chatThreadStarted_ = false;
+    chatPending_ = false;
+    chatWho_ = -1;
+    chatReply_.clear();
+    chatSuffix_.clear();
+    chatQueuedText_.clear();
+    chatQueuedWho_ = -1;
     saveState();
     mem_.end();
     dlg_.reset();
@@ -143,6 +171,34 @@ void CompanionAI::pump(World& w, uint32_t nowMs) {
 void CompanionAI::update(World& w, uint32_t nowMs) {
     if (!active_) return;
     pump(w, nowMs);
+
+    // A player chat reply has priority over autonomous dialogue. On the 3DS it runs on a worker
+    // thread, so the render loop stays responsive while a token is being computed.
+    if (chatPending_) {
+#ifdef __3DS__
+        if (chatThreadStarted_) {
+            if (!chatThreadDone_.load()) return;
+            if (chatThread_) {
+                threadJoin((Thread)chatThread_, U64_MAX);
+                threadFree((Thread)chatThread_);
+                chatThread_ = nullptr;
+            }
+            chatThreadStarted_ = false;
+            finishChat(w, nowMs);
+        } else {
+            // Thread creation failed at request time; finishChat already provided a template.
+            finishChat(w, nowMs);
+        }
+#else
+        if (!slm_ || !slm_->busy()) {
+            finishChat(w, nowMs);
+        } else {
+            slm_->step();
+            if (!slm_->busy()) finishChat(w, nowMs);
+        }
+#endif
+        return;
+    }
 
     // An occasional out-of-combat musing is the only "free" dialogue the system initiates.
     if (nowMs >= nextMusingMs_ && !partyInCombat(w) && w.lowestPartyHealthFraction() > 0.55f) {
@@ -386,8 +442,144 @@ void CompanionAI::scheduleReaction(World& w, const WorldEvent& e, uint32_t nowMs
     }
 }
 
-void CompanionAI::noteIgnoredRequest(World& w, int companionIndex, uint32_t nowMs) {
+bool CompanionAI::buildChatSystem(World& w, int who, const std::string& playerText,
+                                 std::string* system) {
+    if (!slm_ || who < 0 || who >= 4) return false;
+    // Shared prefix: the same system text for every companion. The speaker's identity is placed
+    // in the user turn, so the KV prefix stays valid when the player addresses someone else.
+    *system = "You are a World of Warcraft party companion. Answer in one short sentence and stay in character.";
     (void)w;
+    (void)playerText;
+    return true;
+}
+
+void CompanionAI::chatThreadEntry(void* arg) {
+    static_cast<CompanionAI*>(arg)->runChatGeneration();
+}
+
+void CompanionAI::runChatGeneration() {
+    chatReply_.clear();
+    if (!slm_) { chatThreadDone_ = true; return; }
+    slm_->beginCached(chatPrefix_, chatSuffix_, 12, 0.7f, 40);
+    while (slm_->busy()) {
+        slm_->step();
+#ifdef __3DS__
+        // Yield to the render/main thread after every token. Prefill is still several seconds,
+        // but the game stays responsive instead of appearing frozen.
+        svcSleepThread(500000);   // 0.5 ms
+#endif
+    }
+    chatReply_ = slm_->text();
+    chatThreadDone_ = true;
+}
+
+bool CompanionAI::requestChatReply(World& w, int who, const std::string& playerText,
+                                   uint32_t nowMs) {
+    if (!slm_ || !slm_->ready() || playerText.empty()) return false;
+    if (who < 0 || who >= 4) who = 0;
+    // One generation at a time. Keep the newest message instead of silently dropping it: a real
+    // conversation often sends the next line while the previous answer is still being generated.
+    if (chatPending_) {
+        chatQueuedText_ = playerText;
+        chatQueuedWho_ = who;
+        return true;
+    }
+    std::string system;
+    if (!buildChatSystem(w, who, playerText, &system)) return false;
+    const CompanionPersonality& p = people_.personality(who);
+    std::string speakerTurn = std::string(p.name) + " (" + p.archetype + "): " + playerText;
+    slm_->buildChatPrefix(system, &chatPrefix_);
+    slm_->buildChatSuffix(speakerTurn, &chatSuffix_);
+    if (chatSuffix_.empty()) return false;
+    chatWho_ = who;
+    chatStartMs_ = nowMs;
+    chatReply_.clear();
+    chatThreadDone_ = false;
+    chatThreadStarted_ = false;
+    chatPending_ = true;
+#ifdef __3DS__
+    s32 prio = 0x30;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    // Lower priority than the main/render thread: generation must never starve rendering.
+    chatThread_ = threadCreate(chatThreadEntry, this, 32 * 1024, prio + 4, -1, false);
+    if (chatThread_) {
+        chatThreadStarted_ = true;
+        if (FILE* tf = std::fopen("sdmc:/3ds/w3dproto/slm_thread.txt", "a")) {
+            std::fprintf(tf, "thread started prio=%ld stack=32768\n", (long)(prio + 4));
+            std::fclose(tf);
+        }
+    } else {
+        if (FILE* tf = std::fopen("sdmc:/3ds/w3dproto/slm_thread.txt", "a")) {
+            std::fprintf(tf, "threadCreate FAILED prio=%ld\n", (long)(prio + 4));
+            std::fclose(tf);
+        }
+        // No worker thread: do not freeze the game with synchronous 5 tok/s inference.
+        static const char* kFallback[4] = {
+            "I am here. Speak plainly.", "I am listening.",
+            "You have my attention. Briefly.", "Make it worth my time."};
+        chatReply_ = kFallback[who & 3];
+        finishChat(w, nowMs);
+        return true;
+    }
+#else
+    // PC/test path: run one incremental step per update, but start the cached sequence here.
+    slm_->beginCached(chatPrefix_, chatSuffix_, 12, 0.7f, 40);
+#endif
+    return true;
+}
+
+void CompanionAI::finishChat(World& w, uint32_t nowMs) {
+    if (!chatPending_) return;
+    std::string reply = chatReply_.empty() && slm_ ? slm_->text() : chatReply_;
+    reply = DialogueManager::sanitize(reply, 140);
+    if (reply.empty() || reply.find("<|") != std::string::npos) {
+        static const char* kFallback[4] = {
+            "I am here. Speak plainly.", "I am listening.",
+            "You have my attention. Briefly.", "Make it worth my time."};
+        reply = kFallback[chatWho_ & 3];
+    }
+    if (chatWho_ >= 0 && chatWho_ < 4) {
+        w.speakNow(chatWho_, reply);
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "%s: %s", characterName(w, chatWho_ + 1).c_str(),
+                      reply.c_str());
+        archiveConversation(chatWho_, 0x1F, buf, nowMs, AiImportNormal);
+#ifdef __3DS__
+        if (FILE* rf = std::fopen("sdmc:/3ds/w3dproto/slm_reply.txt", "w")) {
+            std::fprintf(rf, "who=%d gen=%d prefill_ms=%u gen_ms=%u gen_tps=%.2f cache=%d reply=%s\n",
+                         chatWho_, slm_ ? slm_->generatedCount() : 0,
+                         slm_ ? slm_->prefillMs() : 0, slm_ ? slm_->generationMs() : 0,
+                         slm_ ? slm_->generationTokensPerSecond() : 0.0f,
+                         slm_ && slm_->prefixCached() ? 1 : 0, reply.c_str());
+            std::fclose(rf);
+        }
+        if (FILE* bf = std::fopen("sdmc:/3ds/w3dproto/slm_bench.txt", "a")) {
+            std::fprintf(bf, "who=%d gen=%d prefill_ms=%u gen_ms=%u gen_tps=%.2f cache=%d reply=%s\n",
+                         chatWho_, slm_ ? slm_->generatedCount() : 0,
+                         slm_ ? slm_->prefillMs() : 0, slm_ ? slm_->generationMs() : 0,
+                         slm_ ? slm_->generationTokensPerSecond() : 0.0f,
+                         slm_ && slm_->prefixCached() ? 1 : 0, reply.c_str());
+            std::fclose(bf);
+        }
+#endif
+    }
+    chatPending_ = false;
+    chatWho_ = -1;
+    chatReply_.clear();
+    chatSuffix_.clear();
+    chatThreadStarted_ = false;
+    chatThread_ = nullptr;
+    // Start the next queued player line, if one arrived during this generation.
+    if (!chatQueuedText_.empty()) {
+        const std::string next = chatQueuedText_;
+        const int nextWho = chatQueuedWho_;
+        chatQueuedText_.clear();
+        chatQueuedWho_ = -1;
+        requestChatReply(w, nextWho, next, nowMs);
+    }
+}
+
+void CompanionAI::noteIgnoredRequest(World& w, int companionIndex, uint32_t nowMs) {    (void)w;
     if (companionIndex < 0 || companionIndex >= 4) return;
     rel_.noteIgnoredRequest(companionIndex, nowMs);
     const char* name = people_.personality(companionIndex).name;

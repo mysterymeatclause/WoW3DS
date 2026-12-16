@@ -264,6 +264,12 @@ Autonomous chatter: a greeting on entering the world, then one musing every ~40-
 and only when the party is above 55 % health. Event lines are queued by `scheduleReaction` (combat
 start, heal gratitude, rescue, death, victory, quest, loot, level) with priorities and delays.
 
+Social-intent policy: greetings and thanks are answered from the deterministic personality templates,
+never from the character model. Chat/joke replies may use the model, but a reply that is a command
+acknowledgement ("On it", "Understood", "Following", ...) or an echo of the player is rejected and
+replaced by a template. This prevents the common failure where a 0.2M character model answers "Hi"
+with a combat acknowledgement.
+
 The detailed command/grounded-answer path remains P7.2 `PartyBrain`; this layer does not replace it.
 
 ---
@@ -324,7 +330,7 @@ New in this milestone:
 
 * `tactical_gru_test`: W3GR load/checksum rejection, 58 checks including C++/Python golden hidden and
   score parity, independent states, per-companion resets, legacy 24-feature boundary.
-* `offline_test` (263 checks): the existing 208 plus AI lifecycle, four personalities, directional
+* `offline_test` (268 checks): the existing 208 plus AI lifecycle, four personalities, directional
   relationships, verified heal event, no time decay, emotion reaction, verified emote whitelist,
   bounded event bus, conversation/episode memory, relationship/personality round-trips, profile
   isolation, torn-tail recovery, GRU integration and policy unpublish on leave.
@@ -353,3 +359,47 @@ See `docs/OFFLINE_AI_2_REPORT.md` for the measured numbers.
   retreat and a little reposition). More scenarios (interrupts, defensive tools, ranged kiting) are
   needed before claiming broad tactical parity. The legal mask and Utility AI remain safe fallbacks.
 * No line of sight, no pathfinding around geometry; movement is incremental steering, as before.
+
+---
+
+## 13. W3SLM: Brandon-Tiny conversational model (experimental)
+
+Target: **178 MB CIA only**. The 124 MB `.3dsx` mode does not have enough free application
+memory for an 11 MB model plus the streamed world; the CIA has room.
+
+Implemented:
+
+* `net/offline/slm/brandon_slm.hpp/.cpp` — W3SLM v1 loader and incremental INT8 inference for the
+  full Brandon-Tiny architecture: 24 logical layers from 12 shared blocks, GQA (8/2 heads), RoPE,
+  RMSNorm, SwiGLU, DenseFormer depth averaging, value residual, four register tokens, tied
+  embeddings/output, SentencePiece BPE tokenizer.
+* `tools/offline_train/export_brandon.py` — safetensors -> INT8 W3SLM (per-row scales), sample
+  prompt/golden ids, vocabulary and scores.
+* `net/tools/brandon_bench.cpp` — PC/3DS benchmark.
+* `CompanionAI` — free-form player chat is routed to the SLM when it is loaded; commands,
+  grounded answers and combat lines remain deterministic. On the 3DS generation runs on a worker
+  thread (`threadCreate`, 96 KB stack) so the main/render thread is not blocked.
+* `OfflineSession::loadSpeechModel()` + `ProfilePaths::speechModel`:
+  `sdmc:/3ds/w3dproto/party_slm.w3slm` (or the profile-specific path).
+
+Runtime stats are written to `slm_reply.txt` / `slm_bench.txt` on 3DS:
+`gen`, `prefill_ms`, `gen_ms`, `gen_tps`.
+
+Measured (Azahar, emulator, not hardware):
+
+| Test | Result |
+|---|---|
+| standalone 3DS build, 55-token prompt | 3.36 tok/s, ~337 ms/token |
+| inside the 178 MB CIA, same model | prefill 8.7 s, 18 tokens in 1.46 s (**11.65 tok/s**) |
+| PC | ~600 tok/s, prefill 109 ms |
+
+The in-game CIA is faster than the standalone `.3dsx` because the CIA runs in the New 3DS
+178 MB / 804 MHz mode. These are still emulator numbers; real-hardware timing is pending.
+
+Quality: the base checkpoint is coherent English but hallucinates and ignores persona; it needs
+fine-tuning on the WoW3DS companion corpus (the existing 14k examples can be converted to ChatML).
+The engine speed and memory path are the feasibility result; dialogue quality is not claimed.
+
+Golden check: the PC C++ INT8 runtime matches the PyTorch float model on the exported greedy
+prompt for the first **8/8** tokens. The 3DS mark is the same model/format; the in-game log
+(`slm_reply.txt`) is the source of truth for device speed.

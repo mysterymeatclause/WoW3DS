@@ -269,6 +269,10 @@ private:
     std::unordered_map<uint64_t, std::string> playerNames_;
     std::unordered_map<uint32_t, std::pair<std::string, std::string>> creatureNames_;
     std::unordered_map<uint32_t, std::pair<uint8_t, uint8_t>> creatureRank_;   // entry -> rank, type
+public:
+    uint32_t creatureTypeFlags(uint32_t entry) const { auto it = creatureTypeFlags_.find(entry); return it == creatureTypeFlags_.end() ? 0 : it->second; }
+private:
+    std::unordered_map<uint32_t, uint32_t> creatureTypeFlags_;   // entry -> type flags
     std::unordered_map<uint32_t, std::string> goNames_;
     std::unordered_map<uint32_t, GoInfo> goInfo_;
     std::vector<uint64_t> created_;

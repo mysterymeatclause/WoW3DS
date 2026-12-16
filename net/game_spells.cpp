@@ -4,6 +4,7 @@
 // SendSpellGo / SendCastResult / SendInterrupted, Player::SendInitialActionButtons, Spell::
 // SendSpellCooldown. No cast counter in CMSG_CAST_SPELL yet (that arrived with TBC).
 // Opcodes checked against vMaNGOS Opcodes_1_12_1.h (stage 5q); layouts against WorldPackets::Spell.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -44,6 +45,7 @@ enum : uint16_t {
     SMSG_REMOVED_SPELL = 0x203, SMSG_SPELLNONMELEEDAMAGELOG = 0x250, SMSG_PERIODICAURALOG = 0x24E,
     SMSG_SPELLDAMAGESHIELD = 0x24F,
     CMSG_CANCEL_AURA = 0x136, SMSG_UPDATE_AURA_DURATION = 0x137,
+    MSG_CHANNEL_START = 0x139, MSG_CHANNEL_UPDATE = 0x13A, SMSG_SPELL_DELAYED = 0x1E2,
 };
 constexpr uint16_t TARGET_FLAG_UNIT = 0x0002;
 
@@ -332,6 +334,15 @@ bool GameSession::castSpell(uint32_t spell, uint32_t nowMs) {
         if (attackWanted_) stopAttack(nowMs); else startAttack(nowMs);
         return true;
     }
+    // Auto Shot / Shoot / Throw: a toggle, as in the original (pressed again: CMSG_CANCEL_AUTO_REPEAT_SPELL)
+    if (spell == 75 || spell == 5019 || spell == 2764 || spell == 3018 || spell == 2480 || spell == 7918 || spell == 7919) {
+        if (autoRepeat_ == spell) {
+            send(0x26D, {}, nowMs);
+            autoRepeat_ = 0;
+            return true;
+        }
+        autoRepeat_ = spell;
+    }
     const bool corpse = corpseSpell(spell);   // 7.13: Cannibalize - the server finds the corpse, no unit target is sent
     if (!spells.empty() && !knowsSpell(spell)) {
         fail("You do not know " + spellNames.name(spell), nowMs);
@@ -571,6 +582,39 @@ bool GameSession::handleSpells(uint16_t op, const Bytes& data, uint32_t nowMs) {
             actionBarSeen = true;
             return true;
         }
+        case SMSG_SPELL_DELAYED: {   // pushback (packed guid, u32 ms): the cast bar grows back
+            const uint64_t g = r.packedGuid();
+            const uint32_t ms = r.u32();
+            if (r.bad) return true;
+            if (g == self_) {
+                if (cast.active && !cast.channel && cast.durMs) {
+                    const uint32_t el = nowMs - cast.startMs;
+                    cast.startMs += std::min(ms, el);   // (vMaNGOS caps it at the cast's length)
+                }
+            } else {
+                auto it = unitCasts_.find(g);
+                if (it != unitCasts_.end()) it->second.startMs += std::min(ms, nowMs - it->second.startMs);
+            }
+            return true;
+        }
+        case MSG_CHANNEL_START: {   // u32 spell, u32 ms
+            const uint32_t spell = r.u32(), ms = r.u32();
+            if (r.bad) return true;
+            cast = CastState();
+            cast.active = ms > 0;
+            cast.spell = spell;
+            cast.startMs = nowMs;
+            cast.durMs = ms;
+            cast.channel = true;
+            return true;
+        }
+        case MSG_CHANNEL_UPDATE: {   // u32 ms left (0: over)
+            const uint32_t left = r.u32();
+            if (r.bad) return true;
+            if (!left) { if (cast.channel) cast = CastState(); return true; }
+            if (cast.channel) cast.durMs = (nowMs - cast.startMs) + left;
+            return true;
+        }
         case SMSG_SPELL_START: {
             r.packedGuid();   // casting item
             uint64_t caster = r.packedGuid();
@@ -650,7 +694,7 @@ bool GameSession::handleSpells(uint16_t op, const Bytes& data, uint32_t nowMs) {
                 }
             }
             if (caster != self_) { unitCasts_.erase(caster); return true; }
-            if (cast.spell == spell) cast = CastState();
+            if (cast.spell == spell && !cast.channel) cast = CastState();
             if (lastCastSpell_ == spell) lastCastRetry_ = 0;   // 7.21: the cast worked: a later refusal may retry again
             ++spellCount;
             {   // UI stage 12: our cooldown starts now (the 1.12 server leaves it to the client)
@@ -733,7 +777,8 @@ bool GameSession::handleSpells(uint16_t op, const Bytes& data, uint32_t nowMs) {
                 cast = CastState();
                 lastCastFail = res;
                 lastCastFailMs = nowMs;
-                error("Interrupted", Vocal::None, nowMs, spellNames.name(spell) + ": interrupted");
+                const std::string why = (res == 35 || res == 36) ? std::string("Interrupted") : castResultText(res);
+                error(why, Vocal::None, nowMs, spellNames.name(spell) + ": " + why);
             }
             return true;
         }

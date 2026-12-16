@@ -11,8 +11,10 @@
 //   end()    on leaving the world (flush memory, save relationships/personality)
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "events/world_event.hpp"
 #include "personality/companion_personality.hpp"
@@ -26,6 +28,7 @@ namespace offline {
 
 class World;
 class TacticalPolicy;
+class BrandonSLM;
 
 class CompanionAI {
 public:
@@ -41,7 +44,13 @@ public:
 
     void noteIgnoredRequest(World& w, int companionIndex, uint32_t nowMs);
     void setTactical(TacticalPolicy* policy) { tactical_ = policy; }
+    void setSlm(BrandonSLM* slm) { slm_ = slm; }
 
+    // Free-form player chat goes through the SLM when it is loaded. The generation runs on a
+    // worker thread on the 3DS and incrementally on the PC; the reply is emitted with
+    // World::speakNow when it is ready.
+    bool requestChatReply(World& w, int who, const std::string& playerText, uint32_t nowMs);
+    bool chatPending() const { return chatPending_; }
     PersonalitySystem& personalities() { return people_; }
     const PersonalitySystem& personalities() const { return people_; }
     RelationshipEngine& relationships() { return rel_; }
@@ -69,6 +78,10 @@ private:
     void scheduleReaction(World& w, const WorldEvent& e, uint32_t nowMs);
     void archiveConversation(int who, uint8_t participants, const char* text, uint32_t nowMs,
                              uint8_t importance);
+    bool buildChatSystem(World& w, int who, const std::string& playerText, std::string* system);
+    void finishChat(World& w, uint32_t nowMs);
+    void runChatGeneration();
+    static void chatThreadEntry(void* arg);
     bool loadState();
     bool saveState();
 
@@ -85,6 +98,17 @@ private:
     bool active_ = false;
 
     TacticalPolicy* tactical_ = nullptr;
+    BrandonSLM* slm_ = nullptr;
+    bool chatPending_ = false;
+    int chatWho_ = -1;
+    uint32_t chatStartMs_ = 0;
+    std::vector<uint16_t> chatPrefix_, chatSuffix_;
+    std::string chatReply_;
+    std::atomic<bool> chatThreadDone_{false};
+    void* chatThread_ = nullptr;
+    bool chatThreadStarted_ = false;
+    std::string chatQueuedText_;
+    int chatQueuedWho_ = -1;
     PersonalitySystem people_;
     RelationshipEngine rel_;
     EmotionEngine emo_;

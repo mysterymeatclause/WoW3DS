@@ -203,6 +203,8 @@ bool saveOffline(const char* path, const OfflineSaveData& d, std::string& err) {
     // v3 trailing block, ignored by older readers: quests already turned in (area-trigger gates).
     payload.u16((uint16_t)std::min<size_t>(d.completedQuests.size(), 65535));
     for (uint32_t id : d.completedQuests) payload.u32(id);
+    // v4: dynamic group membership. A dismissed companion keeps its profile and items.
+    payload.u8((uint8_t)(d.companionMask & 0x0F));
     Writer file;
     file.u32(kMagic);
     file.u16(kSaveVersion);
@@ -348,6 +350,7 @@ bool loadFile(const char* path, OfflineSaveData& out, std::string& err) {
             if (cn > 4096) { err = "malformed completed quests"; return false; }
             for (uint16_t i = 0; i < cn && p.left() >= 4; ++i) d.completedQuests.push_back(p.u32());
         }
+        if (ver >= 4 && p.left() >= 1) d.companionMask = (uint8_t)(p.u8() & 0x0F);
     }
     if (p.bad) { err = "malformed save payload"; return false; }
     out = std::move(d);
