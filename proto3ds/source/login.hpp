@@ -51,7 +51,9 @@ public:
     // Server position == render position (see WoWee core/coordinates.hpp).
     const float* worldPosition() const { return forever_ ? foreverPos_ : world_.position(); }
     float orientation() const { return forever_ ? foreverOrient_ : world_.orientation(); }
-    uint32_t mapId() const { return forever_ ? foreverMap_ : world_.mapId(); }
+    // In the world the live session owns the map (it changes with portals, dungeons and ships); the login client only
+    // knows the map of SMSG_LOGIN_VERIFY_WORLD.
+    uint32_t mapId() const { return forever_ ? foreverMap_ : (phase_ == Phase::InWorld ? game_.mapId() : world_.mapId()); }
     const glue::Texts& glueTexts() const { return texts_; }   // glue.txt: GlueStrings, zone names
     const w3n::Timings& authTimings() const { return auth_.timings(); }
     const w3n::Timings& worldTimings() const { return world_.timings(); }

@@ -19,6 +19,7 @@ enum : uint16_t {
     CMSG_AUTOSTORE_BANK_ITEM = 0x282, CMSG_AUTOBANK_ITEM = 0x283,
     CMSG_LEARN_TALENT = 0x251,
     CMSG_UNLEARN_SKILL = 0x202,
+    MSG_TALENT_WIPE_CONFIRM = 0x2AA,   // server: u64 trainer, u32 cost; the client answers with the same opcode and u64 trainer
 };
 constexpr uint16_t kCharacterPoints1 = 1102;   // PLAYER_CHARACTER_POINTS1
 
@@ -242,9 +243,26 @@ int GameSession::checkAreaTriggers(const float pos[3], uint32_t nowMs) {
     return (int)entered.size();
 }
 
+void GameSession::acceptTalentWipe(uint32_t nowMs) {
+    if (!wipeNpc) return;
+    Writer w;
+    w.u64(wipeNpc);
+    send(MSG_TALENT_WIPE_CONFIRM, w.b, nowMs);
+    wipeNpc = 0;
+    wipeCost = 0;
+}
+
 bool GameSession::handleServices(uint16_t op, const Bytes& data, uint32_t nowMs) {
     Reader r(data);
     switch (op) {
+        case MSG_TALENT_WIPE_CONFIRM: {   // the class trainer's "unlearn talents": the server waits for our yes
+            const uint64_t g = r.u64();
+            const uint32_t cost = r.u32();
+            if (r.bad) return true;
+            wipeNpc = g;
+            wipeCost = cost;
+            return true;
+        }
         case SMSG_AREA_TRIGGER_MESSAGE: {   // u32 length, string: "You must be level 55 to enter." (a locked door)
             r.u32();
             std::string text = r.cstr();

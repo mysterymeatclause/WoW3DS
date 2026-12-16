@@ -30,6 +30,7 @@
 #include "creature_view.hpp"
 #include "game_ui.hpp"
 #include "hud_game.hpp"
+#include "charsheet.hpp"
 #include "zone_banner.hpp"
 #include "pad.hpp"
 #include "pacer.hpp"
@@ -296,6 +297,8 @@ static void collectCreatures(w3n::GameSession& g, uint32_t nowMs, const float ca
         // 6.62: ghosts (PLAYER_FLAGS_GHOST: we ourselves, or another ghost we can see) and spirit healers / guides are translucent
         if (o.type == w3n::ObjType::Player) c.ghost = o.self ? g.life() == w3n::Life::Ghost : (o.field(w3n::UF::PLAYER_FLAGS) & 0x10) != 0;
         else c.ghost = (o.field(w3n::UF::UNIT_NPC_FLAGS) & 0x60) != 0 && !o.dead();
+        // WoWVita: spirit healers and guides are only there for a ghost - not drawn while we are alive
+        if (o.type == w3n::ObjType::Unit && (o.field(w3n::UF::UNIT_NPC_FLAGS) & 0x60) != 0 && g.life() == w3n::Life::Alive) continue;
         cand.push_back({d2, c});
     }
     // Ships and zeppelins (stage 5.21): GAMEOBJECT_TYPE_MO_TRANSPORT objects whose pose ObjectTable::tickTransports computed
@@ -1475,7 +1478,7 @@ int main() {
                     g_login.characterName().c_str(), &po, &padCfg, &bars};
             uiIn.touchHeld = (held & KEY_TOUCH) != 0;
             uiIn.touchUp = (hidKeysUp() & KEY_TOUCH) != 0;
-            uiIn.mapId = g_login.mapId();
+            uiIn.mapId = gs.mapId();
             {   // 6.94: the zone we stand in: the top parent of the terrain's area (the map picks its picture by it)
                 uint32_t zone = audio::area();
                 if (zone == ~0u) zone = 0;
@@ -1507,10 +1510,10 @@ int main() {
             if (uiOut.placing && padCfg.scheme == PadScheme::Old3DS) { po.dir = 0; po.turn = 0; }   // the Circle Pad aims, not walks
             for (const char* e : uiOut.sounds) audio::play(e);
             if (uiOut.soundChanged) audio::setVolumes(padCfg.musicVol, padCfg.sfxVol, padCfg.ambVol);
-            audio::setPlace(g_login.mapId(), pl[0], pl[1], true);
+            audio::setPlace(gs.mapId(), pl[0], pl[1], true);
             {   // stage 5.45: the zone banner and the names of explored areas (glue.txt "Z" lines, AreaTable)
                 if (!gs.areaName) gs.areaName = zoneNameOf;
-                g_zoneBanner.update(g_login.mapId(), audio::area(), g_login.sessionMs(), zoneNameOf, zoneParentOf);
+                g_zoneBanner.update(gs.mapId(), audio::area(), g_login.sessionMs(), zoneNameOf, zoneParentOf);
                 if (g_zoneBanner.zone()) gs.updateDefaultChannels(g_zoneBanner.zone(), zoneNameOf(g_zoneBanner.zone()), g_login.sessionMs());   // the original's General / Trade / LocalDefense / LFG
             }
             if (uiOut.faceYaw && walk) {   // turn to the target (spell, loot, BADFACING); the camera follows
@@ -2761,6 +2764,23 @@ int main() {
             hi.old3ds = padCfg.scheme == PadScheme::Old3DS;   // 7.21: the control hints follow the scheme
             hi.interactKey = hi.old3ds ? "A" : "Y";
             hi.questTracker = padCfg.questTracker;
+            hi.minimap = padCfg.minimap;   // WoWVita
+            hi.mapId = game->mapId();
+            hi.selfYaw = charYaw;
+            {
+                uint32_t zone = audio::area();
+                if (zone == ~0u) zone = 0;
+                std::string sub = zone ? zoneNameOf(zone) : std::string();
+                for (int i = 0; zone && i < 3; ++i) {   // the zone (top parent) for the map; the name of where we stand
+                    const uint32_t p = zoneParentOf(zone);
+                    if (!p || p == zone) break;
+                    zone = p;
+                }
+                hi.zone = zone;
+                hi.zoneName = !sub.empty() ? sub : zone ? zoneNameOf(zone) : std::string();
+            }
+            hi.durabilityPct = game ? w3n::computeDurabilityPct(*game) : 100;
+            if (game) w3n::computeDurabilityParts(*game, hi.durParts, &hi.durOffWeapon);
             hi.followed = &gameUi.followedQuests();   // 6.63
             hi.dim = padCfg.dimHud;
             hi.chatBubbles = padCfg.chatBubbles;   // 6.67

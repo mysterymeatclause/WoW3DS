@@ -85,6 +85,16 @@ void SpellNames::add(uint32_t id, const std::string& name, const std::string& ra
 
 bool SpellNames::known(uint32_t id) const { return names_.count(id) != 0; }
 
+std::vector<uint32_t> SpellNames::sameNamed(uint32_t id) const {
+    std::vector<uint32_t> out;
+    auto me = names_.find(id);
+    if (me == names_.end() || me->second.first.empty()) return out;
+    for (const auto& [k, v] : names_)   // (a tap on a spell: a walk over the table is fine)
+        if (k != id && v == me->second) out.push_back(k);
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 std::string SpellNames::name(uint32_t id) const {
     auto it = names_.find(id);
     if (it != names_.end() && !it->second.first.empty()) return it->second.first;
@@ -157,6 +167,11 @@ bool SpellNames::load(const char* path) {
         if (!strncmp(line, "@combat\t", 8)) {   // 6.87: "@combat id kind"
             unsigned id = 0, k = 0;
             if (sscanf(line + 8, "%u %u", &id, &k) == 2 && id && k && k < 8) addCombat(id, (uint8_t)k);
+            continue;
+        }
+        if (!strncmp(line, "@cost\t", 6)) {   // WoWVita: "@cost id power amount perLevel"
+            unsigned id = 0, pw = 0, amt = 0, per = 0;
+            if (sscanf(line + 6, "%u %u %u %u", &id, &pw, &amt, &per) >= 3 && id && amt && pw <= 4) addCost(id, Cost{(uint8_t)pw, amt, per});
             continue;
         }
         if (!strncmp(line, "@cast\t", 6)) {   // 6.64: "@cast id ms"
@@ -348,6 +363,7 @@ bool GameSession::castSpell(uint32_t spell, uint32_t nowMs) {
         fail("You do not know " + spellNames.name(spell), nowMs);
         return false;
     }
+    if (spellNames.itemTarget(spell)) { itemPick_ = spell; return true; }   // an item spell: the UI asks which item (Disenchant ...)
     if (cast.active && (cast.durMs == 0 ? nowMs - cast.startMs < 400 : nowMs - cast.startMs < cast.durMs)) {
         error("Another action is in progress", Vocal::None, nowMs, "Already casting");
         return false;

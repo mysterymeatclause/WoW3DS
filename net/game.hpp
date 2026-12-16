@@ -140,8 +140,17 @@ public:
     bool hidden(uint32_t id) const { return hidden_.count(id) != 0; }
     void addHidden(uint32_t id) { hidden_.insert(id); }
     size_t passiveCount() const { return passive_.size(); }
+    // WoWVita: the other spells of the same name and rank - a trainer's teaching spell has no text of its own, the spell it
+    // teaches (spells.txt names it after that one) does
+    std::vector<uint32_t> sameNamed(uint32_t id) const;
+    // WoWVita: the cost of a spell (spells.txt "@cost id power amount perLevel"; power 0 mana, 1 rage in tenths, 2 focus, 3 energy)
+    struct Cost { uint8_t power = 0; uint32_t amount = 0, perLevel = 0; };
+    const Cost* cost(uint32_t id) const { auto it = cost_.find(id); return it == cost_.end() ? nullptr : &it->second; }
+    void addCost(uint32_t id, const Cost& c) { cost_[id] = c; }
+    size_t costCount() const { return cost_.size(); }
     SpellNames();
 private:
+    std::unordered_map<uint32_t, Cost> cost_;   // WoWVita
     std::unordered_set<uint32_t> passive_;
     std::unordered_set<uint32_t> hidden_;
     std::unordered_map<uint32_t, Range> range_;
@@ -194,6 +203,8 @@ struct ItemInfo {
     int32_t statType[10] = {0}, statValue[10] = {0};   // ItemModType (3 agility, 4 strength, 5 intellect, 6 spirit, 7 stamina)
     int32_t resist[6] = {0};            // holy, fire, nature, frost, shadow, arcane
     uint32_t requiredSkill = 0, requiredSkillRank = 0, maxCount = 0, startQuest = 0, lockId = 0;
+    uint32_t pageText = 0;              // WoWVita: the first page of a book / letter (0: nothing to read)
+    bool readable() const { return pageText != 0; }
     bool openable() const { return (flags & 0x4) != 0 || lockId != 0; }   // ITEM_FLAG_LOOTABLE / locked: "Right click to open"
     bool missing = false;               // the server does not know the entry
     bool usable() const;                // has an on-use spell (food, potions, hearthstone ...)
@@ -923,6 +934,9 @@ public:
     // innkeepers: "Make this inn your home" -> SMSG_BINDER_CONFIRM -> CMSG_BINDER_ACTIVATE
     uint64_t binderConfirm = 0;
     void acceptBinder(uint32_t nowMs);
+    uint64_t wipeNpc = 0;                              // WoWVita: MSG_TALENT_WIPE_CONFIRM from a class trainer: asks to pay wipeCost and reset the talents
+    uint32_t wipeCost = 0;
+    void acceptTalentWipe(uint32_t nowMs);
 
     // ---- quests (stage 5.14)
     QuestDialog questDialog;
@@ -1046,6 +1060,16 @@ public:
     uint32_t itemCount(uint32_t entry) const;            // how many of an item the bags hold (the backpack and the bags, not worn)
     // An enchant: CMSG_CAST_SPELL with TARGET_FLAG_ITEM and the item's guid; same checks as castSpell.
     bool castSpellOnItem(uint32_t spell, uint64_t itemGuid, uint32_t nowMs);
+    // Moving an item between bags: CMSG_SWAP_ITEM / CMSG_SWAP_INV_ITEM into the first free slot of the chosen bag
+    // (kBagSelf = the backpack, 19..22 = the bag in that slot).
+    struct BagSpace { uint8_t bag = kBagSelf; uint32_t capacity = 0, freeSlots = 0; };
+    std::vector<BagSpace> bagSpaces() const;
+    bool moveItemToBag(const InvItem& it, uint8_t dstBag, uint32_t nowMs);
+    // A spell that goes on an item (Disenchant, Pick Lock, a main-hand imbue): castSpell does not send it, it asks the UI
+    // for the item (takeItemPick); spellItemTargets lists the bag / worn items it may go on.
+    std::vector<InvItem> spellItemTargets(uint32_t spell) const;
+    uint32_t takeItemPick() { const uint32_t s = itemPick_; itemPick_ = 0; return s; }
+    uint32_t itemPick_ = 0;
     SpellDescTable spellDesc;                            // spelldesc.bin (6.20): descriptions of spells, numbers filled in
     struct SkillState { uint32_t id = 0; uint16_t value = 0, max = 0; int16_t tempBonus = 0, permBonus = 0; };
     std::vector<SkillState> playerSkills() const;        // the 128 skill slots of the player's fields, empty ones left out
@@ -1061,6 +1085,21 @@ public:
     MailWindow mail;
     void openMailbox(uint64_t box, uint32_t nowMs);      // CMSG_GET_MAIL_LIST
     const std::string* mailText(uint32_t textId, uint32_t mailId, uint32_t nowMs);   // CMSG_ITEM_TEXT_QUERY (cached)
+    // WoWVita: reading - a book, a letter, a plaque. CMSG_READ_ITEM for an item (SMSG_READ_ITEM_OK opens it), a text
+    // object's use answers SMSG_GAMEOBJECT_PAGETEXT; the pages come from CMSG_PAGE_TEXT_QUERY (cached), each names the next
+    struct BookWindow {
+        bool open = false;
+        std::string title;
+        uint32_t page = 0;                   // the page shown
+        std::vector<uint32_t> back;          // the pages before it (Previous)
+    };
+    BookWindow book;
+    void readItem(const InvItem& it, uint32_t nowMs);
+    void openBook(const std::string& title, uint32_t firstPage, uint32_t nowMs);
+    const std::string* pageText(uint32_t pageId, uint32_t* next, uint32_t nowMs);   // nullptr: asked, not here yet
+    void bookNext(uint32_t nowMs);
+    void bookPrev() { if (!book.back.empty()) { book.page = book.back.back(); book.back.pop_back(); } }
+    void closeBook() { book = BookWindow(); }
     void takeMailMoney(uint32_t mailId, uint32_t nowMs);
     void takeMailItem(uint32_t mailId, uint32_t nowMs);
     void deleteMail(uint32_t mailId, uint32_t nowMs);
@@ -1151,6 +1190,10 @@ private:
     bool handleWater(uint16_t opcode, const Bytes& data, uint32_t nowMs);
     std::unordered_map<uint32_t, std::string> mailTexts_;
     std::unordered_set<uint32_t> mailTextAsked_;
+    struct Page { std::string text; uint32_t next = 0; };
+    std::unordered_map<uint32_t, Page> pages_;     // WoWVita: page texts
+    std::unordered_set<uint32_t> pagesAsked_;
+    uint32_t readingEntry_ = 0;                    // the item CMSG_READ_ITEM went out for
     void updateServices(uint32_t nowMs);                 // windows of NPCs / objects we walked away from close
     bool handleFactions(uint16_t opcode, const Bytes& data, uint32_t nowMs);
     bool handleVendor(uint16_t opcode, const Bytes& data, uint32_t nowMs);

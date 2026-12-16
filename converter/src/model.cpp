@@ -1371,8 +1371,11 @@ static uint32_t addModelFromGameImpl(PackWriter& pack, const DataDir& data, cons
         if (b.textureIndex < mdl.textureLookup.size()) {
             uint16_t ti = mdl.textureLookup[b.textureIndex];
             if (ti < mdl.textures.size() && mdl.textures[ti].type == 0 && !mdl.textures[ti].filename.empty()) {
+                // WoWVita (Lite hotfix): one BLP is one pack entry, converted the way its FIRST use asked - an atlas whose
+                // opaque part (a trunk) came first lost the alpha its alpha-keyed part (the leaves) needs. A model's
+                // texture now always keeps the alpha it has; an opaque part ignores it when drawn.
                 uint32_t tid = addTextureFromGame(pack, data, mdl.textures[ti].filename, o.modelTex, o.texFormat,
-                                                  s.blend != W3D_BLEND_OPAQUE, o.verbose);
+                                                  true, o.verbose);
                 if (tid) {
                     ++st.texturesOk;
                     auto [it, fresh] = texSlot.emplace(tid, (uint32_t)src.texIds.size());
@@ -1566,7 +1569,7 @@ uint32_t addItemModel(PackWriter& pack, const DataDir& data, const std::string& 
                 if (replaced(ti)) path = texPath;
                 if (path.empty() && mdl.textures[ti].type == 0) path = mdl.textures[ti].filename;
                 if (!path.empty()) {
-                    uint32_t tid = addTextureFromGame(pack, data, path, o.itemTex, o.texFormat, s.blend != W3D_BLEND_OPAQUE, o.verbose);
+                    uint32_t tid = addTextureFromGame(pack, data, path, o.itemTex, o.texFormat, true, o.verbose);   // (alpha kept: see above)
                     if (tid) {
                         ++st.texturesOk;
                         auto [it, fresh] = texSlot.emplace(tid, (uint32_t)src.texIds.size());

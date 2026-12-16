@@ -1,388 +1,259 @@
 # WoW3DS
 
-**World of Warcraft 1.12.1 (Vanilla) on Nintendo 3DS.**
+**Play World of Warcraft: Vanilla on a Nintendo 3DS.** Explore Azeroth on the top screen and use the touchscreen for your map, bags, spells, quests, and chat.
 
-WoW3DS is an experimental, unofficial World of Warcraft client written from scratch in C++ for the **New Nintendo 3DS / New Nintendo 2DS XL**, using devkitARM, libctru and citro3d. The project also includes a PC converter that transforms files from your own compatible World of Warcraft installation into packs the console can stream.
+[Download WoW3DS](https://github.com/ponuno/WoW3DS/releases) · [Installation](#installation) · [Controls](#controls) · [Troubleshooting](#troubleshooting) · [Report a bug](https://github.com/ponuno/WoW3DS/issues)
 
-An Old Nintendo 3DS / 2DS control scheme is available, but performance and compatibility on older hardware are less thoroughly tested.
+WoW3DS is an experimental, unofficial client for **World of Warcraft 1.12.1** and compatible **Turtle WoW** servers. It supports online play and a [limited offline adventure](#offline-play) with four AI companions.
 
-> **Project status:** Experimental hobby project. Features are tested on PC and, where indicated, on real 3DS hardware. Not every feature or server combination is guaranteed to work.
->
-> **Release notes:** [0.8.1](CHANGES_0.8.1.md) · [0.8.0](CHANGES_0.8.0.md) · [More changes](CHANGES_7.27.md)
+> [!IMPORTANT]
+> **Game files are not included.** You need your own legally obtained game installation. A PC converter prepares the files for your SD card. Once you finish setup, you can play without a PC.
 
-**No Blizzard game files, textures, models, or sounds are included.** You must provide your own legally obtained World of Warcraft 1.12.1 or compatible Turtle WoW game files (`Data/*.MPQ`) and connect to a compatible server. The client was developed against vMaNGOS-compatible Vanilla servers; Turtle WoW requires selecting the corresponding protocol on the main screen.
+## What you need
 
-## Contents
-
-- [Features](#features)
-- [Requirements](#requirements)
-- [Installation](#installation)
-- [Controls](#controls)
-- [Settings and troubleshooting](#settings-and-troubleshooting)
-- [Building from source](#building-from-source)
-- [Converter reference](#converter-reference)
-- [Quest objective data](#quest-objective-data)
-- [Repository layout](#repository-layout)
-- [Testing](#testing)
-- [Legal](#legal)
-
-## Features
-
-- **World streaming:** terrain, liquids, doodads, and WMO buildings loaded by tile; continental maps, instances, dungeons, raids, and the Deeprun Tram. Loading screens and collision-aware world entry are supported.
-- **Movement and collision:** terrain and building collision, walking, jumping, slope handling, swimming, diving, water walking, falling, and fall damage.
-- **Environment:** animated water, lava, slime, underwater effects, breath/fatigue bars, moving transports, elevators, doors, ships, and zeppelins.
-- **Characters:** animated and skinned player and creature models, character customization, equipment appearances, armor, helmets, and weapons.
-- **Gameplay:** realm and character screens, targeting, combat, spells, auras, pets, loot, items, quests, vendors, trainers, talents, weapon and profession skills, reputation, flight masters, mail, auction house, bank, trades, duels, and party features. Individual mechanics may have limitations; consult the release notes.
-- **Interface:** custom controls for New and Old 3DS, touchscreen menus, hotbars, optional ConsolePort-style interface imported from your own addon files.
-- **Languages:** English interface by default; Russian, Spanish, German, and French can be chosen in Settings. Game-world text is imported from the selected client locale during conversion.
-- **Graphics:** normal **400×240**, **800×240 wide**, and stereoscopic 3D modes. Additional graphics settings include scene-resolution scaling and sharpness options, effects, and draw-distance controls.
-- **Audio:** music, ambient sound, voices, footsteps, and interface effects. OpenDSP is linked into the application; no separate proprietary DSP firmware dump is needed.
-
-**Known limitation:** Warden anti-cheat is not implemented. A server that requires it may reject or disconnect the client.
-
-## Requirements
-
-- **Recommended:** New Nintendo 3DS / New Nintendo 3DS XL / New Nintendo 2DS XL with custom firmware (for example, Luma3DS).
-- **Also available:** Old Nintendo 3DS / 2DS with the alternate control scheme, with reduced performance expectations.
-- Homebrew Launcher for `.3dsx`, or a compatible CIA installer for `.cia` files.
-- An SD card formatted as FAT32. A test area needs substantially less space than a complete game conversion; a full conversion may need several gigabytes.
-- Your own compatible World of Warcraft game installation containing the original MPQ data.
-- A PC to run the converter (the prepackaged Windows converter is the easiest option).
-- A compatible Vanilla 1.12.1 or Turtle WoW server and account.
-
-## Offline mode (one player + four AI companions)
-
-The main menu's **Offline** button starts a fully local session: no Wi-Fi, no account, no server and no
-PC. It reuses the existing client, packets, world streaming, UI, character data and party interface,
-and adds an authoritative local world core:
-
-- **Login:** the original character screens list a local roster (up to four characters) stored in the
-  selected profile's `saves/profile.w3d`; creation and deletion work offline.
-- **Profiles:** two independent offline worlds, **Vanilla 1.12.1** and **Turtle WoW 1.18.1**. The
-  bottom-left button on the touch login screen toggles `World: Vanilla` / `World: Turtle`; the
-  top-screen **Offline** button launches the selected profile. Each profile has its own world pack,
-  saves, neural policy, language package and `assets/` directory. Turtle never falls back to the
-  Vanilla sample: it requires a Turtle-labelled W3DO v2 pack.
-- **World:** Northshire from the normal map packs, populated by a compact exported `.w3do` pack
-  (creature templates, spawns, loot, items, a small spell subset, a quest, faction hostility and four
-  companion templates). Without an exported pack the build uses a compiled-in sample.
-- **Combat:** 20 Hz fixed-step simulation — melee timers, hit/miss/crit, armour, resources, GCD and
-  cooldowns, range and target checks, threat, one DoT/buff aura, taunt, interrupt, death, ghost and
-  corpse reclaim, XP/levels, loot and money.
-- **Party:** a tank, a healer and two damage dealers join the existing party frame. They follow,
-  assist, stay and retreat (`/p follow|assist|stay|retreat`), keep the healer safe, respect threat and
-  avoid unintended pulls. The Party Director is a deterministic Utility AI.
-- **P6 party and items:** companions become the player's level (`/p stats`), own real item instances
-  (19 equipment + 16 bag slots), equip by class/level/proficiency, and persist everything. Loot is
-  rolled once per creature and distributed by role in three modes (`/p loot mode manual|smart|autonomous`,
-  `/p loot rate 50..500`, `/p loot rare on|off`). Companion management is available through `/p`
-  commands and five buttons in Social > Group offline.
-- **P6 commands and chat:** `passive`, `defensive`, `aggressive`, `focus`, `tank`, `hold dps`,
-  `regroup`, `prepare`, `heal me`; TinyChat answers with deterministic, rate-limited phrases.
-- **P7.2 conversational AI:** party chat understands natural English (`/p Mira, how much mana do
-  you have?`, `/p Rik, give me all your junk.`, `/p Everyone, fall back.`), executes only
-  validated commands through the game API, answers factual questions from live state, and lets
-  one shared 0.2M Pure GRU phrase short in-character replies for all four companions. The model
-  package is `party_en.w3lang` (433 KB) and works offline; a missing/corrupt package falls back
-  to deterministic templates. See `docs/OFFLINE_P7_2_DESIGN.md` and
-  `docs/OFFLINE_P7_2_BAKEOFF.md`.
-- **P6 loop:** one playable Northshire quest (pickup -> five kills -> turn-in -> rewards) and a
-  provisioner vendor for the first real upgrades, then save/reload.
-- **Optional tiny neural policy:** a 24→16→8 INT8 MLP (628-byte file, 512 MACs) can choose the
-  tactical category. The legal-action mask, emergency rules and the deterministic fallback always run;
-  a missing or corrupt model cannot hurt the game. On the sample benchmark it only imitates the
-  teacher, so the deterministic AI stays the default.
-- **Persistence:** journaled, checksummed, versioned save (v3) with profile identity and a `.bak`
-  fallback; autosave every 60 s. Version-1/2 saves are migrated to v3 for Vanilla only; a save from
-  one profile is rejected by the other before character selection.
-
-Files and the data exporter/trainer are described in
-[`docs/OFFLINE_ARCHITECTURE.md`](docs/OFFLINE_ARCHITECTURE.md),
-[`docs/OFFLINE_P6_DESIGN.md`](docs/OFFLINE_P6_DESIGN.md),
-[`docs/OFFLINE_P7_2_DESIGN.md`](docs/OFFLINE_P7_2_DESIGN.md),
-[`docs/OFFLINE_P7_2_BAKEOFF.md`](docs/OFFLINE_P7_2_BAKEOFF.md),
-[`docs/OFFLINE_LOOT_RULES.md`](docs/OFFLINE_LOOT_RULES.md),
-[`docs/OFFLINE_COMPANION_PROGRESS.md`](docs/OFFLINE_COMPANION_PROGRESS.md) and
-[`docs/OFFLINE_DATA_FORMAT.md`](docs/OFFLINE_DATA_FORMAT.md). Short version:
-
-```
-sdmc:/3ds/w3dproto/profiles/vanilla/world.w3do        Vanilla world pack (optional; sample fallback)
-sdmc:/3ds/w3dproto/profiles/vanilla/saves/profile.w3d Vanilla save (automatic)
-sdmc:/3ds/w3dproto/profiles/vanilla/party.w3nn        Vanilla neural policy (optional)
-sdmc:/3ds/w3dproto/profiles/vanilla/party_en.w3lang   Vanilla language package (optional)
-sdmc:/3ds/w3dproto/profiles/vanilla/assets/           Vanilla profile assets
-sdmc:/3ds/w3dproto/profiles/turtle/world.w3do         Turtle world pack (required for Turtle)
-sdmc:/3ds/w3dproto/profiles/turtle/saves/profile.w3d  Turtle save (automatic)
-sdmc:/3ds/w3dproto/profiles/turtle/party.w3nn         Turtle neural policy (optional)
-sdmc:/3ds/w3dproto/profiles/turtle/party_en.w3lang    Turtle language package (optional)
-sdmc:/3ds/w3dproto/profiles/turtle/assets/            Turtle profile assets
-```
-
-The first Vanilla launch migrates the old global `offline/profile.w3d` and `offline.w3do` into the
-Vanilla profile (a `.legacy.bak` copy is kept). Profile paths, identity rules and the W3DO `META`
-contract are documented in [`docs/PHASE1_4_IMPLEMENTATION.md`](docs/PHASE1_4_IMPLEMENTATION.md).
-
-This is no longer only the first milestone: P6 adds persistent companion progression, real item
-instances and equipment, the configurable loot economy, group commands/TinyChat, and one complete
-quest-and-vendor loop. P7.2 adds the English hybrid conversational layer (natural commands,
-grounded answers, explicit memory, four personalities, one shared Pure GRU). Full Vanilla coverage
-(quest chains and gossip trees, per-NPC vendors, professions, dungeons, manual talents, full spell
-fidelity) is still out of scope; see the unsupported list in the architecture document and
-`docs/OFFLINE_P6_DESIGN.md` / `docs/OFFLINE_P7_2_DESIGN.md`. Online mode is unchanged.
+| | Requirements |
+| --- | --- |
+| **Console** | New Nintendo 3DS, New Nintendo 3DS XL, or New Nintendo 2DS XL recommended. Original 3DS and 2DS models have an alternate control scheme, but performance and compatibility are less tested. |
+| **Homebrew** | A CIA installer on a console with custom firmware, or the Homebrew Launcher for the `.3dsx` build. |
+| **Storage** | A FAT32 SD card and several gigabytes of free space on both the PC and the card. Check the finished output folder for the exact size. |
+| **Game data** | A Vanilla 1.12.1 or compatible Turtle WoW installation with `.MPQ` archives in its `Data` folder. |
+| **Converter** | Windows for the standalone graphical converter. A [command-line converter](#command-line-converter) is also available for Linux and Windows. |
+| **Online play** | Wi-Fi, a compatible server's realmlist address, and an account on that server. |
 
 ## Installation
 
-### 1. Install the 3DS application
+### 1. Download the app and converter
 
-Download an application build from the project's [GitHub Releases](https://github.com/ponuno/WoW3DS/releases) or build it from source.
+Open [GitHub Releases](https://github.com/ponuno/WoW3DS/releases) and download **one console build** and the **Windows converter** from the same release. Extract any ZIP archives first.
 
-| Format | Installation | Notes |
+| Console build | When to choose it | How to install |
 | --- | --- | --- |
-| `.3dsx` | Copy to `sdmc:/3ds/w3dproto/w3dproto.3dsx` and launch from Homebrew Launcher | Uses the normal homebrew memory configuration |
-| `.cia` | Copy to the SD card and install using a CIA installer | The default build uses the New 3DS 178 MB memory configuration |
-| `-124.cia` | Install like any CIA | Optional 124 MB configuration, with a separate title ID |
+| `w3dproto.cia` | Recommended for New 3DS and New 2DS XL. Uses the 178 MB memory mode. | Copy the CIA to your SD card and install it with your CIA installer. |
+| `w3dproto-124.cia` | Try this if the 178 MB build starts with a black screen. | Install it the same way. The two CIA builds can coexist. |
+| `w3dproto.3dsx` | For the Homebrew Launcher. | Copy it to `/3ds/w3dproto/w3dproto.3dsx` on the SD card. |
 
-The available filenames depend on the release. The 178 MB and 124 MB CIA builds can be installed side by side when both are distributed.
+The memory numbers refer to **console RAM**, not download size. All builds use the same game data folder.
 
-### 2. Unpack the converter
+### 2. Convert your game files on Windows
 
-Download the converter archive matching your release, such as `Convert_pack.0.8.1.zip`, and extract it to a path **without non-Latin characters**, for example `C:\w3dconv`.
+Use simple paths with Latin characters for the converter, game, and output folders. For example:
 
-The package may include:
-
-| File | Purpose |
+| Field | Example |
 | --- | --- |
-| `w3dgui.exe` | Recommended Windows graphical converter |
-| `w3dconv.exe` | Command-line converter |
-| `w3dpreview.exe` | Pack and PNG preview utility |
-| `w3docc.exe` | Optional visibility and distant-horizon data generator |
-| `all.bat` | Convert UI, sound, maps, and instances in one run |
-| `convert.bat` | Convert a small test area |
-| `ui.bat` / `sound.bat` | Convert interface/text or audio only |
-| `ui_skin.txt` | Interface skin configuration |
+| Converter | `C:\WoW3DS\w3dgui.exe` |
+| WoW 1.12 Data folder | `D:\WoW\Data` |
+| Output folder | `D:\WoW3DS_out` |
 
-**Optional ConsolePort skin:** Place your own ConsolePort addon folder next to the converter before running the UI conversion. Without it, the built-in interface is used.
+1. Run **`w3dgui.exe`**. It works on its own; no other converter executables are required.
+2. Select the game's **`Data` folder** containing the `.MPQ` files. Leave the archives intact.
+3. Choose an empty **Output folder** on your PC.
+4. Check **Language**. The converter detects your client's language automatically. Choose another installed language if you want different in-game text.
+5. Click **Start conversion**. The converter processes all maps, instances, models, interface files, text, and audio in one run. A full conversion can take several hours.
+6. When conversion finishes successfully, click **Open output folder**.
 
-### 3. Convert the game data
+> [!TIP]
+> The converter's **Language** setting controls text imported from your game files. To change the console menus, open **Settings** in WoW3DS and choose English, Russian, Spanish, German, or French.
 
-**GUI (recommended):** Start `w3dgui.exe`, select the game's `Data` folder, choose an output directory, select the desired conversion options (or **EVERYTHING**), and press **Start**.
+### 3. Copy the output to the SD card
 
-**Batch file:** From a command prompt in the converter directory:
+Create `/3ds/w3dproto/` at the root of your SD card. Copy the **contents** of the output folder into it, keeping all subfolders intact. You can skip conversion logs and previews.
 
-```bat
-all.bat "D:\WoW 1.12\Data" "D:\w3d_out"
-```
-
-The first argument is the game's `Data` directory; the second is the output directory. The full conversion can take hours and several gigabytes. Use `convert.bat` to create a smaller test area first.
-
-Conversion reads the MPQ archives directly; you do not need to extract them beforehand.
-
-### 4. Copy packs to the SD card
-
-Copy the converter output (excluding conversion logs and previews) to `sdmc:/3ds/w3dproto/`.
+For example, `D:\WoW3DS_out\ui.w3dp` should end up at `/3ds/w3dproto/ui.w3dp`. The same path applies if you installed a CIA.
 
 ```text
-sdmc:/3ds/w3dproto/
-  w3dproto.3dsx                 # only if using Homebrew Launcher
-  map0.w3dp, map1.w3dp, ...    # converted maps and instances
-  common.w3dp, common1.w3dp    # shared textures/models, if produced
-  ui.w3dp                      # interface, icons, fonts, maps
-  sound/                       # music and sound
-  *.txt, spelldesc.bin         # text, spell and world metadata
-  questdb.bin                  # optional quest-objective locations
+SD card/
+└── 3ds/
+    └── w3dproto/
+        ├── w3dproto.3dsx    (Homebrew Launcher only)
+        ├── ui.w3dp
+        ├── map0.w3dp        (Eastern Kingdoms)
+        ├── map1.w3dp        (Kalimdor)
+        ├── common.w3dp
+        ├── sound/
+        └── ...              (other maps, shared packs, and data files)
 ```
 
-A small test conversion may create `test.w3dp` instead of `map0.w3dp`.
+> [!WARNING]
+> Keep `map*.w3dp` and `common*.w3dp` from the **same conversion run**. Each map references a specific set of shared assets. Copy every numbered part, including files such as `common1.w3dp`.
 
-**Do not mix map files and shared `common*.w3dp` files from different conversion runs.** Their build identifiers must match. Replace the whole set together after a new `all.bat` conversion.
+**Optional quest markers:** Copy [questdb.bin](tools/questdb/questdb.bin) to `/3ds/w3dproto/questdb.bin` to see quest objective areas on the map.
 
-### 5. Connect and play
+### 4. Log in and play
 
-Start `w3dproto` through Homebrew Launcher or the installed CIA. On the login screen, enter:
+1. Enable Wi-Fi and launch WoW3DS from the HOME Menu or Homebrew Launcher.
+2. Select **Vanilla** for a standard 1.12.1 server or **Turtle WoW** for a Turtle WoW server.
+3. Enter the realmlist address supplied by your server, such as `logon.example.com`, then your account name and password.
+4. Connect, choose a realm, and select or create a character. Choose **Enter World**.
 
-1. Your server's realmlist address (for example, `logon.example.com`).
-2. Your account name.
-3. Your password.
-
-Choose a realm and character to enter the world. Server/account and last-used selections may be saved in `login.cfg`; **the password is not saved**.
-
-**Turtle WoW:** Select the **Turtle WoW protocol on the main screen** before connecting. For a standard Vanilla 1.12.1 server, use the Vanilla protocol.
-
-### Updating
-
-Replace the `.3dsx` or reinstall the CIA. Follow the release notes for any required data conversion. Use `ui.bat` when only interface/text data needs updating; use `all.bat` when world or format changes require a full rebuild. Keep map and shared asset packs from the same conversion run.
+Use the **D-pad** and **A** to select entries, or tap the lower screen. **L** and **R** rotate your character. WoW3DS can remember your server and account name in `login.cfg`. It never saves your password.
 
 ## Controls
 
-### New 3DS / New 2DS XL (default)
+The **top screen** shows the world, minimap, party frames, buffs, and equipment damage warnings. Use the **lower touchscreen** to open tabs, inspect items, assign spells to your hotbar, and read quests.
+
+### New 3DS and New 2DS XL
 
 | Input | Action |
 | --- | --- |
-| Circle Pad | Move; push farther to run and less to walk |
-| C-Stick | Camera; aim the target ring when L or R is held |
-| **B** | Jump; hold to swim upward |
-| **A** | Cancel / close / interrupt |
-| **Y** | Interact; attack in combat |
-| **X** | Target context menu |
-| D-pad | Hotbar slots 1–4 |
-| Hold **ZL**, **ZR**, or both | Additional hotbar sets using the D-pad and face buttons |
-| Hold **R** | Enemy targeting mode |
-| Hold **L** | Friendly targeting mode |
-| Hold **L+R** | Change hotbar page, zoom camera, or center camera |
-| **START** | Main menu |
-| **SELECT** | Free camera; with D-pad left/right, switch touchscreen tabs |
+| Circle Pad | Move. Push gently to walk or farther to run. |
+| C-Stick | Move the camera or aim a targeting ring. |
+| **B** | Jump. Hold to swim up. |
+| **Y** | Interact or attack. Hold for one second to toggle auto-run. |
+| **A** | Cancel, close, or interrupt. |
+| **X** | Open the target's context menu. |
+| Hold **R** / **L** | Target enemies / friendly units. Aim with the C-Stick. |
+| D-pad | Use hotbar slots 1–4. |
+| Hold **ZL**, **ZR**, or both | Access extra hotbar sets with the D-pad and face buttons. |
+| Hold **L + R** | Access hotbar page, camera zoom, and camera centering controls. |
+| **SELECT** | Free camera. Hold and press D-pad left or right to switch touchscreen tabs. |
+| **START** | Open the main menu. |
 
-Ground-targeted spells show an aiming ring; position it with the C-Stick, press the spell again to cast, or press A to cancel. ZL/ZR can be switched to toggle mode in Settings.
+Move the Circle Pad to stop auto-run. For a ground-targeted spell, aim the ring with the C-Stick and press the spell again to cast, or **A** to cancel.
 
-### Old 3DS / 2DS
+<details>
+<summary><strong>Original 3DS and 2DS controls</strong></summary>
+
+Choose the **Old 3DS** control scheme in **Settings**.
 
 | Input | Action |
 | --- | --- |
-| Circle Pad up/down | Move forward/backward |
-| Circle Pad left/right | Turn |
-| D-pad | Hotbar slots 1–4 |
-| **B** | Jump |
-| **L** | Next target |
-| Hold **L+Y** | Aim target ring with Circle Pad; release to acquire |
-| **R** | Attack |
-| Hold **Y** | Look around using Circle Pad; D-pad can also look/zoom |
-| Tap **Y** | Clear target |
-| **A** | Interact |
-| Tap **X** | Next hotbar set |
-| Hold **X** | Target context menu |
-| **START** | Menu and chat access |
+| Circle Pad up / down | Move forward / backward. |
+| Circle Pad left / right | Turn. |
+| **A** / **B** | Interact / jump. |
+| **L** / **R** | Select the next target / attack. |
+| Hold **L + Y** | Aim with the Circle Pad. Release to select the target. |
+| Tap **Y** | Clear the target. |
+| Hold **Y** | Look around with the Circle Pad. Use the D-pad to look or zoom. |
+| D-pad | Use hotbar slots 1–4. |
+| Tap / hold **X** | Switch hotbar sets / open the target's context menu. |
+| Hold **SELECT** for one second | Toggle auto-run. Move the Circle Pad to stop. |
+| **START** | Open the menu and access chat. |
 
-### Touchscreen
+</details>
 
-Tabs include **Chat, Bags, Gear, Spells, Quests, Combat, Map, Social, and Settings**. Touch items and spells to inspect tooltips or assign spells to hotbars. Settings includes language, control scheme, top-screen mode, internal scene scaling, effects, draw distance, audio, FPS display, and performance logging.
+### Touchscreen and settings
 
-### Login and character screens
+- **Bags and Gear:** Inspect equipment, move items, and read books or letters.
+- **Spells and Combat:** Review abilities and assign them to your hotbars.
+- **Quests and Map:** Track objectives, tap a continent to explore its zones, or zoom and drag the map.
+- **Chat and Social:** Scroll through messages and manage your party.
+- **Settings:** Change language, controls, audio, display mode, and draw distance. You can also toggle the minimap, quest tracker, and FPS counter.
 
-Use the D-pad and A to select entries, or tap the screen. L/R rotate the character. Character selection includes Enter, Create, Delete, Change Realm, and Back actions shown by the interface.
+## Offline play
 
-## Settings and troubleshooting
+After copying the converted game files, choose **World: Vanilla** on the login screen and select **Offline**. Create a local character to try the Northshire sample with a tank, a healer, and two damage dealers. No Wi-Fi or server account is required.
 
-Application files are stored in `sdmc:/3ds/w3dproto/`.
+The sample includes combat, loot, a quest, and a vendor. It covers a small part of Vanilla. Try `/p follow`, `/p stay`, or `/p retreat` in party chat, or use **Social → Group**.
 
-- `pad.txt`: graphics, language, controls, audio, and other settings.
-- `login.cfg`: remembered server/account information; not the password.
-- `perf.csv` and `perf_events.txt`: performance diagnostics when enabled.
-- Per-character hotbar and interface configuration files.
+| Profile | World data | Save location relative to `/3ds/w3dproto/` |
+| --- | --- | --- |
+| Vanilla | Uses the built-in sample if `profiles/vanilla/world.w3do` is absent. | `profiles/vanilla/saves/profile.w3d` |
+| Turtle | Requires a Turtle-specific W3DO v2 pack at `profiles/turtle/world.w3do`. | `profiles/turtle/saves/profile.w3d` |
 
-The app bundles interface translations. Translation overrides can be placed next to `pad.txt` using files such as `lang_esES.txt`, `lang_deDE.txt`, or `lang_frFR.txt`.
+Each profile has its own characters and saves. The offline world pack is separate from the maps generated by the Windows converter. See [offline profiles](docs/PHASE1_4_IMPLEMENTATION.md), [companion progression](docs/OFFLINE_COMPANION_PROGRESS.md), and [loot rules](docs/OFFLINE_LOOT_RULES.md) for details.
 
-For collision or terrain bugs, remain near the problem for 5–10 seconds and include `perf_events.txt` with your report. For converter issues, provide the converter's `log_*.txt` files, the selected options, and the client data version. Avoid sharing game assets, account information, or passwords.
+## Updating
 
-## Building from source
+1. Back up `/3ds/w3dproto/`, especially `profiles/`, `pad.txt`, `login.cfg`, and your character settings.
+2. Install the updated CIA or replace `w3dproto.3dsx`.
+3. Check the [release notes](https://github.com/ponuno/WoW3DS/releases) for data changes. If a full conversion is required, use the matching converter and replace all map and shared packs together.
 
-### PC converter (Linux or Windows)
+For the higher-resolution minimap, replace **`ui.w3dp`** with a copy generated by the updated converter. If you already have the new file, you can copy it directly.
 
-Requires CMake 3.20+, a C++20 compiler, and Git. The CMake project fetches several dependencies. StormLib handles MPQ data; CascLib support is available for supported newer formats.
+## Troubleshooting
+
+| Problem | What to check |
+| --- | --- |
+| Black screen after opening the CIA | Try `w3dproto-124.cia` or the Homebrew Launcher build. |
+| Missing map, interface, or sound | Check that `ui.w3dp`, the map packs, and `sound/` are directly inside `/3ds/w3dproto/`. Look for an extra output folder in the path. |
+| A continent or instance fails to load | Check for missing `map*.w3dp` and numbered `common*.w3dp` files. Recopy the complete set from one conversion. |
+| Converter stops or reports errors | Check free disk space, the path names, and the `.MPQ` files in `Data`. Open `log_*.txt` in the output folder to find the failed step. |
+| Cannot connect or keep getting disconnected | Check Wi-Fi, the realmlist address, and the selected protocol. Servers that require Warden may reject this client. |
+| Low frame rate | In **Settings**, try the standard 400×240 display mode, lower the scene resolution or draw distance, and reduce effects. |
+| Wrong language | Change **Settings** for menus. For imported game text, check **Language** in the converter and regenerate the text files. |
+
+**Still stuck?** [Open an issue](https://github.com/ponuno/WoW3DS/issues/new) with your console model, app version, build format, game version, and steps to reproduce the problem. For terrain or collision issues, enable performance logging, stay near the problem for 5–10 seconds, and attach `perf_events.txt`. For conversion issues, include the relevant `log_*.txt`. Remove personal information before posting.
+
+## Developer reference
+
+<details>
+<summary><strong>Build the converter and console app</strong></summary>
+
+Run each command block from the repository root.
+
+**PC converter:** Install Git, CMake 3.20 or newer, and a C++20 compiler. CMake fetches dependencies, including StormLib for MPQ archives and CascLib for supported newer clients. The GUI target is Windows-only.
 
 ```sh
-cd converter
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
+cmake -S converter -B converter/build -DCMAKE_BUILD_TYPE=Release -DW3D_STORMLIB=ON -DW3D_CASC=ON
+cmake --build converter/build --config Release -j
 ```
 
-`w3dgui` is built on Windows.
-
-### Nintendo 3DS application
-
-Requires devkitPro/devkitARM, libctru, citro3d, and the usual 3DS homebrew build tools.
+**Console app:** Install devkitPro with devkitARM, libctru, citro3d, and the 3DS homebrew tools. CIA packaging requires `makerom` and `bannertool` on `PATH` or the `MAKEROM` and `BANNERTOOL` make variables. The first build fetches OpenDSP.
 
 ```sh
-cd proto3ds
-make          # w3dproto.3dsx
-make cia      # w3dproto.cia, 178 MB mode by default
+make -C proto3ds
+make -C proto3ds cia CIA_MEMORY=124MB
 ```
 
-For a separate 124 MB CIA:
+</details>
+
+### Command-line converter
+
+<details>
+<summary><strong>List languages, refresh the UI, or convert selected assets</strong></summary>
+
+These examples assume `w3dconv` is on your `PATH` and `out/` exists. Replace `/path/to/WoW/Data` with your own client path.
 
 ```sh
-make cia CIA_MEMORY=124MB
-```
-
-The CIA target requires `makerom` and `bannertool` on `PATH`, or corresponding `MAKEROM` and `BANNERTOOL` make variables. The first build also fetches and builds the BSD-licensed OpenDSP library.
-
-For more details, see [`proto3ds/cia/README_RU.md`](proto3ds/cia/README_RU.md).
-
-## Converter reference
-
-### Windows graphical converter
-
-`w3dgui.exe` runs the converter steps and keeps its settings in `w3dgui.ini`. Select the client `Data` folder and output directory. Available operations include:
-
-- **World:** choose map/tiles or full map conversion; select terrain, creatures, player models, equipment, doodads, and transports.
-- **Interface and texts:** export fonts, icons, UI, map images, spell/quest strings, and other DBC-derived information.
-- **Sound and music:** export compatible audio files.
-- **Dungeons and raids:** generate instance map packs.
-- **EVERYTHING:** run a full shared-asset conversion in one pass.
-
-Choose the correct client language. The converter can inspect available locales, and the application interface language is configured separately on the 3DS.
-
-### Command-line examples
-
-```sh
-# Show available game languages
+# List installed languages
 w3dconv --data /path/to/WoW/Data --list-locales
 
-# Convert interface and texts
+# Rebuild the interface, zone maps, and text
 w3dconv --data /path/to/WoW/Data --ui --locale enUS -o out/ui.w3dp
 
-# Convert sound
+# Convert audio
 w3dconv --data /path/to/WoW/Data --sound -o out/sound
 
-# Convert a test section of Eastern Kingdoms
+# Build a small Eastern Kingdoms test area
 w3dconv --data /path/to/WoW/Data --map Azeroth --tiles 30 46 34 50 --creatures --players --transports -o out/test.w3dp
 
-# Convert all maps and shared assets
+# Convert all maps and their shared assets
 w3dconv --data /path/to/WoW/Data --all -o out/
 ```
 
-Run `w3dconv` without arguments to inspect all supported options.
+Run `w3dconv` without arguments for the full option list. For the optional ConsolePort skin, place your own ConsolePort addon folder next to the converter before converting the UI.
 
-### Shared asset packs
+</details>
 
-A full `--all` conversion can place shared textures, models, buildings, and other reusable assets in `common.w3dp` and further `commonN.w3dp` parts. Map-specific geometry and placements go into `map<ID>.w3dp` files. These files form one consistent set and should be copied together.
-
-`map0.w3dp` covers Eastern Kingdoms and `map1.w3dp` Kalimdor. `test.w3dp` can be used for a limited Eastern Kingdoms conversion. FAT32 limits individual files to 4 GB; the converter can split shared pools into smaller parts.
-
-## Quest objective data
-
-`tools/questdb/questdb.bin` is an optional database of quest-objective locations. Copy it to `sdmc:/3ds/w3dproto/questdb.bin` to enable objective areas on the map.
-
-The Questie-based database is derived from [Questie](https://github.com/Questie/Questie) and [QuestieDB](https://github.com/Questie/QuestieDB) Classic data, licensed under GPL-3.0. The importer is `tools/questdb/questie_import.py`. An alternative importer, `tools/questdb/tdb_import.py`, reads suitable world SQL; see [`tools/questdb/README.txt`](tools/questdb/README.txt).
-
-## Repository layout
+### Source and tests
 
 | Directory | Contents |
 | --- | --- |
-| `proto3ds/` | Console application, PICA200 renderer, streamer, controls, interface, audio, and device-facing tests |
-| `net/` | Network protocol and game-session logic |
-| `converter/` | PC tools for building game-data packs, GUI, previews, and visibility data |
-| `common/` | Shared binary formats and structures used by the converter and client |
-| `tools/` | Diagnostics, quest-objective tools, pack utilities, and development helpers |
-| `docs/` | Technical notes and development documentation |
-| `CHANGES_*.md` | Versioned release and development notes |
+| [proto3ds](proto3ds/) | Console client, renderer, streaming, controls, audio, and [client tests](proto3ds/tests/) |
+| [converter](converter/) | Windows GUI, pack builders, preview tools, and [conversion tests](converter/tests/) |
+| [net](net/) | Protocol, game sessions, and [network tests](net/tests/) |
+| [common](common/) | File formats shared by the client and converter |
+| [tools](tools/) | Diagnostics, pack utilities, and [quest data importers](tools/questdb/README.txt) |
+| [docs](docs/) | Technical notes, [offline architecture](docs/OFFLINE_ARCHITECTURE.md), and [performance logging](docs/PERFLOG.md) |
 
-## Testing
+Many tests run on a PC with synthetic data. Check each test script for dependencies, required packs, or session captures.
 
-PC-side tests cover selected subsystems without requiring 3DS hardware or original game data. Some tests use synthetic data; others require optional converted packs or session captures. See each test script for its dependencies.
+## Credits
 
-| Location | Coverage |
-| --- | --- |
-| `converter/tests/` | Conversion, maps, models, shared assets, liquids, instances, and GUI logic |
-| `proto3ds/tests/` | Rendering helpers, interface, controls, movement, streaming, and effects |
-| `net/tests/` | Protocol, sessions, gameplay messages, and interoperability checks |
-| `tools/armcheck/` | ARM compilation checks |
+- **[drugpilled / VitaWoW](https://github.com/drugpilled/VitaWoW)** — source of interface, gameplay, and converter improvements adapted for the 3DS controls and dual screens.
+- **[WoWee](https://github.com/Kelsidavis/WoWee)** — World of Warcraft client code and technical reference.
+- **devkitPro, libctru, citro3d, and OpenDSP** — 3DS development tools, graphics, and audio.
+- **StormLib, CascLib, [meshoptimizer](https://github.com/zeux/meshoptimizer), [rg-etc1](https://github.com/richgel999/rg-etc1), minimp3, and stb** — archive access, asset processing, and decoding.
+- **[Questie](https://github.com/Questie/Questie) and [QuestieDB](https://github.com/Questie/QuestieDB)** — Classic quest objective data, licensed under GPL-3.0.
 
-Shell-based tests can be run with Bash, including via Git Bash, WSL, or MSYS2 on Windows where compatible.
+## License
 
-## Legal
+WoW3DS is distributed under the [GNU General Public License v3.0](LICENSE). Third-party components retain their respective licenses.
 
-WoW3DS is an **unofficial fan project**, not affiliated with or endorsed by Blizzard Entertainment. World of Warcraft and related trademarks belong to their respective owners.
+This unofficial fan project is not affiliated with or endorsed by Blizzard Entertainment. World of Warcraft and related trademarks belong to their respective owners. **Please do not redistribute converted game packs.** They contain assets from the original game.
 
-**Do not redistribute converted game packs:** they contain assets and data derived from the original game files.
+## Support WoW3DS
 
-The project uses third-party libraries including [WoWee](https://github.com/Kelsidavis/WoWee), [meshoptimizer](https://github.com/zeux/meshoptimizer), [rg-etc1](https://github.com/richgel999/rg-etc1), StormLib, CascLib, minimp3, and stb, under their respective licenses. Quest objective data derived from Questie has separate GPL-3.0 licensing as described above.
+If you enjoy playing WoW3DS, you can support my work on Boosty. Thank you!
+
+[![Support ponuno on Boosty](https://img.shields.io/badge/Support_ponuno-Boosty-F15F2C?style=for-the-badge)](https://boosty.to/ponuno/donate)
