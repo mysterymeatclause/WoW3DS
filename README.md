@@ -4,7 +4,7 @@
 
 [Download WoW3DS](https://github.com/ponuno/WoW3DS/releases) · [Installation](#installation) · [Controls](#controls) · [Troubleshooting](#troubleshooting) · [Report a bug](https://github.com/ponuno/WoW3DS/issues)
 
-WoW3DS is an experimental, unofficial client for **World of Warcraft 1.12.1** and compatible **Turtle WoW** servers. It supports online play and a [limited offline adventure](#offline-play) with four AI companions.
+WoW3DS is an experimental, unofficial client for **World of Warcraft 1.12.1** and compatible **Turtle WoW** servers. 
 
 > [!IMPORTANT]
 > **Game files are not included.** You need your own legally obtained game installation. A PC converter prepares the files for your SD card. Once you finish setup, you can play without a PC.
