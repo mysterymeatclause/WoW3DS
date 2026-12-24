@@ -35,11 +35,17 @@ bool TalentTable::load(const char* path) {
     if (!f) return false;
     trees_.clear();
     talents_.clear();
+    petTreeMask_.clear();
+    familyType_.clear();
     char line[512];
     while (fgets(line, sizeof line, f)) {
         std::vector<std::string> c = fields(line);
         if (c[0] == "B" && c.size() >= 5) {
             trees_.push_back({num(c[1]), num(c[2]), num(c[3]), c[4]});
+        } else if (c[0] == "P" && c.size() >= 3) {
+            petTreeMask_[num(c[1])] = num(c[2]);
+        } else if (c[0] == "F" && c.size() >= 3) {
+            familyType_[num(c[1])] = num(c[2]);
         } else if (c[0] == "T" && c.size() >= 12) {
             Talent t;
             t.id = num(c[1]); t.tree = num(c[2]); t.row = num(c[3]); t.col = num(c[4]);
@@ -212,6 +218,75 @@ std::vector<const Talent*> TalentTable::talentsOf(uint32_t tree) const {
 const Talent* TalentTable::find(uint32_t id) const {
     for (const Talent& t : talents_)
         if (t.id == id) return &t;
+    return nullptr;
+}
+
+const TalentTree* TalentTable::petTree(uint32_t family) const {
+    auto f = familyType_.find(family);
+    if (f == familyType_.end() || f->second > 31) return nullptr;
+    for (const TalentTree& t : trees_) {
+        auto m = petTreeMask_.find(t.id);
+        if (m != petTreeMask_.end() && (m->second & (1u << f->second))) return &t;
+    }
+    return nullptr;
+}
+
+bool BarberTable::load(const char* path) {
+    FILE* f = fopen(path, "r");
+    if (!f) return false;
+    styles_.clear();
+    colors_.clear();
+    cost_.clear();
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        std::vector<std::string> c = fields(line);
+        if (c[0] == "B" && c.size() >= 7) {
+            styles_.push_back({num(c[1]), num(c[2]), num(c[3]), num(c[4]), num(c[5]), c[6]});
+        } else if (c[0] == "H" && c.size() >= 4) {
+            std::vector<uint8_t>& v = colors_[num(c[1]) * 2 + num(c[2])];
+            for (size_t i = 3; i < c.size(); ++i) v.push_back((uint8_t)num(c[i]));
+        } else if (c[0] == "C" && c.size() >= 3) {
+            cost_[num(c[1])] = (float)atof(c[2].c_str());
+        }
+    }
+    fclose(f);
+    return !styles_.empty();
+}
+
+std::vector<const BarberStyle*> BarberTable::styles(uint32_t type, uint32_t race, uint32_t sex) const {
+    std::vector<const BarberStyle*> out;
+    for (const BarberStyle& s : styles_)
+        if (s.type == type && s.race == race && s.sex == sex) out.push_back(&s);
+    std::sort(out.begin(), out.end(), [](const BarberStyle* a, const BarberStyle* b) { return a->data < b->data; });
+    return out;
+}
+
+std::vector<uint8_t> BarberTable::hairColors(uint32_t race, uint32_t sex) const {
+    auto it = colors_.find(race * 2 + sex);
+    return it == colors_.end() ? std::vector<uint8_t>() : it->second;
+}
+
+float BarberTable::baseCost(uint32_t level) const {
+    auto it = cost_.find(level);
+    return it == cost_.end() ? 0.0f : it->second;
+}
+
+bool TitleTable::load(const char* path) {
+    FILE* f = fopen(path, "r");
+    if (!f) return false;
+    titles_.clear();
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        std::vector<std::string> c = fields(line);
+        if (c[0] == "T" && c.size() >= 5) titles_.push_back({num(c[1]), num(c[2]), c[3], c[4]});
+    }
+    fclose(f);
+    return !titles_.empty();
+}
+
+const Title* TitleTable::byBit(uint32_t bit) const {
+    for (const Title& t : titles_)
+        if (t.bit == bit) return &t;
     return nullptr;
 }
 

@@ -48,6 +48,11 @@ enum : uint16_t {
     MSG_CHANNEL_START = 0x139, MSG_CHANNEL_UPDATE = 0x13A, SMSG_SPELL_DELAYED = 0x1E2,
 };
 constexpr uint16_t TARGET_FLAG_UNIT = 0x0002;
+constexpr uint16_t SMSG_CANCEL_AUTO_REPEAT = 0x29C;
+// Auto Shot, Shoot (wand), Throw and their ranks: toggles that go on by themselves until something stops them.
+bool autoRepeats(uint32_t spell) {
+    return spell == 75 || spell == 5019 || spell == 2764 || spell == 3018 || spell == 2480 || spell == 7918 || spell == 7919;
+}
 
 // Same trick as the forced-movement packets: a full u64 or a packed GUID, told apart by the size.
 uint64_t guidBySize(Reader& r, size_t tail) {
@@ -143,6 +148,21 @@ bool SpellNames::load(const char* path) {
             if (id && !nm.empty()) addEnchant(id, nm);
             continue;
         }
+        if (!strncmp(line, "@gem\t", 5)) {   // 3.3.5a: "@gem gemProperties enchant"
+            unsigned p = 0, e = 0;
+            if (sscanf(line + 5, "%u %u", &p, &e) == 2 && p && e) addGem(p, e);
+            continue;
+        }
+        if (!strncmp(line, "@glyph\t", 7)) {   // 3.3.5a: "@glyph property spell minor"
+            unsigned p = 0, sp = 0, mi = 0;
+            if (sscanf(line + 7, "%u %u %u", &p, &sp, &mi) == 3 && p && sp) addGlyph(p, Glyph{sp, mi != 0});
+            continue;
+        }
+        if (!strncmp(line, "@glyphitem\t", 11)) {   // 3.3.5a: "@glyphitem spell property"
+            unsigned sp = 0, p = 0;
+            if (sscanf(line + 11, "%u %u", &sp, &p) == 2 && sp && p) addGlyphItem(sp, p);
+            continue;
+        }
         if (!strncmp(line, "@school\t", 8)) {   // 6.40: "@school id school"
             unsigned id = 0, sc = 0;
             if (sscanf(line + 8, "%u %u", &id, &sc) == 2 && id && sc <= 6) addSchool(id, (uint8_t)sc);
@@ -169,9 +189,35 @@ bool SpellNames::load(const char* path) {
             if (sscanf(line + 8, "%u %u", &id, &k) == 2 && id && k && k < 8) addCombat(id, (uint8_t)k);
             continue;
         }
+        if (!strncmp(line, "@anim\t", 6)) {   // 3.3.5a: "@anim id precast cast"
+            unsigned id = 0, pre = 0, cast = 0;
+            if (sscanf(line + 6, "%u %u %u", &id, &pre, &cast) == 3 && id && pre < 1000 && cast < 1000) addAnim(id, (uint16_t)pre, (uint16_t)cast);
+            continue;
+        }
         if (!strncmp(line, "@cost\t", 6)) {   // WoWVita: "@cost id power amount perLevel"
             unsigned id = 0, pw = 0, amt = 0, per = 0;
-            if (sscanf(line + 6, "%u %u %u %u", &id, &pw, &amt, &per) >= 3 && id && amt && pw <= 4) addCost(id, Cost{(uint8_t)pw, amt, per});
+            if (sscanf(line + 6, "%u %u %u %u", &id, &pw, &amt, &per) >= 3 && id && amt && (pw <= 4 || pw == 6)) {
+                Cost& c = costRef(id);
+                c.power = (uint8_t)pw;
+                c.amount = amt;
+                c.perLevel = per;
+            }
+            continue;
+        }
+        if (!strncmp(line, "@costpct\t", 9)) {   // 3.3.5a: "@costpct id percent" of the base mana
+            unsigned id = 0, pct = 0;
+            if (sscanf(line + 9, "%u %u", &id, &pct) == 2 && id && pct && pct <= 100) costRef(id).percent = (uint8_t)pct;
+            continue;
+        }
+        if (!strncmp(line, "@rune\t", 6)) {   // 3.3.5a: "@rune id blood unholy frost"
+            unsigned id = 0, b = 0, u = 0, f = 0;
+            if (sscanf(line + 6, "%u %u %u %u", &id, &b, &u, &f) == 4 && id && b <= 2 && u <= 2 && f <= 2) {
+                Cost& c = costRef(id);
+                c.power = 5;
+                c.rune[0] = (uint8_t)b;
+                c.rune[1] = (uint8_t)u;
+                c.rune[2] = (uint8_t)f;
+            }
             continue;
         }
         if (!strncmp(line, "@cast\t", 6)) {   // 6.64: "@cast id ms"
@@ -230,7 +276,7 @@ std::vector<uint32_t> GameSession::barSpells() const {
         if (b.type == 0) add(b.action);
     if (out.empty())   // no server bar: offer what we know by name (real names only: the rest are mostly passives)
         for (uint32_t s : spells)
-            if (spellNames.known(s)) add(s);
+            if (spellNames.known(s) && !notInBook(s)) add(s);
     return out;
 }
 
@@ -313,11 +359,16 @@ GameSession::Power GameSession::selfPower() const {
     Power p{0, 0, 0};
     if (!me) return p;
     p.type = (uint8_t)((me->field(UF::UNIT_BYTES_0) >> 24) & 0xFF);
-    if (p.type > 3) p.type = 0;
+    if (p.type > 3 && !(wotlk_ && p.type == 6)) p.type = 0;   // 6: runic power
     p.cur = me->field(UF::UNIT_POWER1 + p.type);
     p.max = me->field(UF::UNIT_MAXPOWER1 + p.type);
-    if (p.type == 1) { p.cur /= 10; p.max /= 10; }   // rage is stored x10
+    if (p.type == 1 || p.type == 6) { p.cur /= 10; p.max /= 10; }   // rage and runic power are stored x10
     return p;
+}
+
+bool GameSession::deathKnight() const {
+    const WorldObject* me = selfObject();
+    return wotlk_ && me && ((me->field(UF::UNIT_BYTES_0) >> 8) & 0xFF) == 6;
 }
 
 // ------------------------------------------------------------------ casting
@@ -350,7 +401,7 @@ bool GameSession::castSpell(uint32_t spell, uint32_t nowMs) {
         return true;
     }
     // Auto Shot / Shoot / Throw: a toggle, as in the original (pressed again: CMSG_CANCEL_AUTO_REPEAT_SPELL)
-    if (spell == 75 || spell == 5019 || spell == 2764 || spell == 3018 || spell == 2480 || spell == 7918 || spell == 7919) {
+    if (autoRepeats(spell)) {
         if (autoRepeat_ == spell) {
             send(0x26D, {}, nowMs);
             autoRepeat_ = 0;
@@ -509,6 +560,24 @@ std::vector<AuraView> GameSession::auras(const WorldObject& o, uint32_t nowMs) c
     std::vector<AuraView> out;
     if (!o.isUnitLike()) return out;
     const bool mine = o.guid == self_ || o.self;
+    if (wotlk_) {   // by packet (game_wotlk.cpp): flags 0x10 positive, 0x80 negative
+        auto it = wotlkAuras_.find(o.guid);
+        if (it == wotlkAuras_.end()) return out;
+        for (const WotlkAura& w : it->second) {
+            // 3.3.5a servers also send internal auras (passive ones that can proc, "... (DND)" states). The game never
+            // draws an icon for them, so they are left out here too (spells.txt "@hidden" / "@passive").
+            if (spellNames.hidden(w.spell) || spellNames.passive(w.spell)) continue;
+            AuraView a;
+            a.slot = w.slot;
+            a.spell = w.spell;
+            a.debuff = (w.flags & 0x80) != 0;
+            a.cancelable = mine && (w.flags & 0x10) && !a.debuff;
+            a.stacks = w.stacks ? w.stacks : 1;
+            if (w.endMs > nowMs) a.leftMs = w.endMs - nowMs;
+            out.push_back(a);
+        }
+        return out;
+    }
     for (int slot = 0; slot < kAuraSlots; ++slot) {
         uint32_t spell = o.field((uint16_t)(UF::UNIT_FIELD_AURA + slot));
         if (!spell) continue;
@@ -734,6 +803,8 @@ bool GameSession::handleSpells(uint16_t op, const Bytes& data, uint32_t nowMs) {
             uint8_t res = r.u8();
             if (r.bad) return true;
             if (cast.spell == spell) cast = CastState();
+            // The server stops Auto Shot itself (opening a corpse's loot does): nothing of the player's was interrupted.
+            if (autoRepeats(spell) && (res == 35 || res == 36)) { autoRepeat_ = 0; return true; }
             // 7.11: no "@friend" data (old spells.txt): a refusal "invalid target" with an enemy selected is tried once at
             // ourselves - a helpful spell then goes off, a harmful one is refused again
             if (res == 10 && spellNames.friendlyCount() == 0 && spell == lastCastSpell_ && lastCastTarget_ && lastCastTarget_ != self_
@@ -769,7 +840,7 @@ bool GameSession::handleSpells(uint16_t op, const Bytes& data, uint32_t nowMs) {
                 std::string why = castResultText(res);
                 if (res == 77) {   // NO_POWER: the original names the power
                     static const char* kNot[4] = {"Not enough mana", "Not enough rage", "Not enough focus", "Not enough energy"};
-                    why = kNot[pw.type & 3];
+                    why = pw.type == 6 ? "Not enough runic power" : kNot[pw.type & 3];
                 }
                 error(why, vocalForCastResult(res, pw.type, classId()), nowMs, spellNames.name(spell) + ": " + why);
             }
@@ -789,6 +860,10 @@ bool GameSession::handleSpells(uint16_t op, const Bytes& data, uint32_t nowMs) {
             if (g != self_) { unitCasts_.erase(g); return true; }
             uint8_t res = r.u8();
             if (attackAfterCast_ == spell) attackAfterCast_ = 0;   // 7.19: an interrupted charge starts no auto-attack
+            if (autoRepeats(spell) && (res == 35 || res == 36)) {
+                if (cast.spell == spell) cast = CastState();
+                return true;
+            }
             if (cast.active && cast.spell == spell) {
                 cast = CastState();
                 lastCastFail = res;
@@ -798,6 +873,10 @@ bool GameSession::handleSpells(uint16_t op, const Bytes& data, uint32_t nowMs) {
             }
             return true;
         }
+        case SMSG_CANCEL_AUTO_REPEAT:   // the server has stopped it: the next press starts it again
+            autoRepeat_ = 0;
+            if (autoRepeats(cast.spell)) cast = CastState();
+            return true;
         case SMSG_SPELL_FAILED_OTHER: {   // u64 caster, u32 spell: someone else's cast was interrupted
             uint64_t g = r.u64();
             if (!r.bad) unitCasts_.erase(g);
@@ -866,6 +945,7 @@ bool GameSession::handleSpells(uint16_t op, const Bytes& data, uint32_t nowMs) {
                 r.skip(4);         // blocked
                 hitType = r.u32();
             }
+            meterSwing(caster, victim, spell, dmg, nowMs);
             {   // 6.95: the sound of the blow, for everyone near
                 WorldSound w;
                 w.kind = WorldSound::SpellDamage;
@@ -908,6 +988,7 @@ bool GameSession::handleSpells(uint16_t op, const Bytes& data, uint32_t nowMs) {
             w.victimState = r.left() >= 4 ? r.u32() : 0;   // school, for the sound
             w.hitInfo = 1;
             worldSound(w);
+            meterAdd(caster, victim, dmg, false, nowMs);
             if (caster == self_ || victim == self_) addHit(hits, nowMs, caster, victim, (int32_t)dmg, 0, spell);
             return true;
         }
@@ -916,13 +997,17 @@ bool GameSession::handleSpells(uint16_t op, const Bytes& data, uint32_t nowMs) {
             const uint32_t dmg = r.u32();
             (void)r.u32();   // school
             if (r.bad) return true;
+            meterAdd(owner, striker, dmg, false, nowMs);
             if (owner == self_ || striker == self_) addHit(hits, nowMs, owner, striker, (int32_t)dmg, 0, 0);
             return true;
         }
         case SMSG_SPELLHEALLOG: {
             uint64_t victim = r.packedGuid(), caster = r.packedGuid();
             uint32_t spell = r.u32(), heal = r.u32();
-            if (r.bad || (caster != self_ && victim != self_)) return true;
+            if (r.bad) return true;
+            const uint32_t over = wotlk_ && r.left() >= 4 ? r.u32() : 0;   // 3.3.5a says what was wasted
+            meterAdd(caster, victim, heal > over ? heal - over : 0, true, nowMs);
+            if (caster != self_ && victim != self_) return true;
             std::string c = caster == self_ ? "Your" : objects.nameOf(caster) + "'s";
             std::string v = victim == self_ ? "you" : objects.nameOf(victim);
             if (c == "'s") c = "?'s";

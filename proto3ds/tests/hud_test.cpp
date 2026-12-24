@@ -135,14 +135,15 @@ int main(int argc, char** argv) {
             auto setF = [&](uint16_t f, uint32_t v) { if (me->fields.size() <= f) me->fields.resize(f + 1u, 0); me->fields[f] = v; };
             auto bits = [](float x) { uint32_t u; memcpy(&u, &x, 4); return u; };
             setF(w3n::UF::UNIT_LEVEL, 38);
+            const w3n::SheetFields& SF = w3n::sheetFields(false);
             const uint32_t st[5] = {96, 71, 120, 40, 55};
-            for (int i = 0; i < 5; ++i) { setF(w3n::SF::STAT0 + i, st[i]); setF(w3n::SF::POSSTAT0 + i, i == 2 ? 14 : 0); }
-            setF(w3n::SF::RESISTANCE0, 1432); setF(w3n::SF::RESISTANCE0 + 2, 25);
-            setF(w3n::SF::MINDAMAGE, bits(61.0f)); setF(w3n::SF::MAXDAMAGE, bits(98.0f));
-            setF(w3n::SF::ATTACK_POWER, 350);
-            setF(w3n::SF::CRIT, bits(5.5f)); setF(w3n::SF::DODGE, bits(4.17f)); setF(w3n::SF::PARRY, bits(5.0f)); setF(w3n::SF::BLOCK, bits(13.0f));
-            setF(w3n::SF::RANGED_ATTACK_POWER, 120); setF(w3n::SF::MINRANGEDDAMAGE, bits(20.0f)); setF(w3n::SF::MAXRANGEDDAMAGE, bits(31.0f));
-            setF(w3n::SF::RANGED_CRIT, bits(2.0f));
+            for (int i = 0; i < 5; ++i) { setF(SF.stat0 + i, st[i]); setF(SF.posStat0 + i, i == 2 ? 14 : 0); }
+            setF(SF.resistance0, 1432); setF(SF.resistance0 + 2, 25);
+            setF(SF.minDamage, bits(61.0f)); setF(SF.maxDamage, bits(98.0f));
+            setF(SF.attackPower, 350);
+            setF(SF.crit, bits(5.5f)); setF(SF.dodge, bits(4.17f)); setF(SF.parry, bits(5.0f)); setF(SF.block, bits(13.0f));
+            setF(SF.rangedAttackPower, 120); setF(SF.minRangedDamage, bits(20.0f)); setF(SF.maxRangedDamage, bits(31.0f));
+            setF(SF.rangedCrit, bits(2.0f));
         }
     }
     if (getenv("W3D_BUBBLES")) {   // 6.67: chat bubbles over the first units in view

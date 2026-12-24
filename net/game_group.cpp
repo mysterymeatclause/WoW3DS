@@ -194,10 +194,12 @@ bool GameSession::handleGroup(uint16_t op, const Bytes& data, uint32_t nowMs) {
         }
         case SMSG_GROUP_UNINVITE:
             party = Party();
+            lfg.groupDungeon = 0; lfg.boot = LfgState::Boot();
             addLocal("You have been removed from the group.", nowMs);
             return true;
         case SMSG_GROUP_DESTROYED:
             party = Party();
+            lfg.groupDungeon = 0; lfg.boot = LfgState::Boot();
             addLocal("Your group has been disbanded.", nowMs);
             return true;
         case SMSG_PARTY_MEMBER_STATS: case SMSG_PARTY_MEMBER_STATS_FULL: {

@@ -435,9 +435,9 @@ static int previewPlayer(const std::vector<uint8_t>& b, const W3dEntry* e, uint3
     d.tex[4] = r.hairTex;
     d.geosetCount = (uint16_t)w3d_humanoid_geosets(all.data(), (int)all.size(), look.race, r.scalp, r.f100, r.f200, r.f300, &er.geo,
                                                    d.geosets, W3D_DISPLAY_GEOSETS);
-    const uint8_t* L[7 + W3D_MAX_EQ_LAYERS];
+    const uint8_t* L[9 + W3D_MAX_EQ_LAYERS];
     int nl = 0, nLayers = 0;
-    for (int k = 0; k < 7; ++k) {
+    for (int k = 0; k < 9; ++k) {
         const W3dEntry* le = r.layers[k] ? find(W3D_ENTRY_CHARIMG, r.layers[k]) : nullptr;
         L[nLayers++] = le ? b.data() + le->offset : nullptr;
         nl += le != nullptr;

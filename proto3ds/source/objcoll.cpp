@@ -10,7 +10,7 @@
 
 namespace objcoll {
 
-bool build(const float* tris, uint32_t triCount, std::vector<uint8_t>& out) {
+bool build(const float* tris, uint32_t triCount, std::vector<uint8_t>& out, bool model) {
     out.clear();
     if (!tris || !triCount) return false;
     const float TS = 533.33333f;
@@ -31,7 +31,8 @@ bool build(const float* tris, uint32_t triCount, std::vector<uint8_t>& out) {
     // the format's grid spans a whole tile: 64 cells (8.3 yd) - the object fills a few of them; 128 for a big one (the cell
     // table is N * N + 1 words: 16 / 64 KB)
     const float ext = std::max(mx[0] - mn[0], mx[1] - mn[1]) + 2.0f;
-    const uint32_t N = ext > 120.0f ? 128u : 64u;
+    // A small thing (a crystal, a door: under 200 triangles) takes a coarse grid: there is one per kind of object nearby.
+    const uint32_t N = ext > 120.0f ? 128u : ext < 60.0f && triCount <= 200 ? 8u : 64u;
     h.gridN = N;
     std::vector<W3dCollTri> q;
     std::vector<std::vector<uint32_t>> cells((size_t)N * N);
@@ -52,7 +53,7 @@ bool build(const float* tris, uint32_t triCount, std::vector<uint8_t>& out) {
             t.y[k] = qxy(ly[k]);
             t.z[k] = (int16_t)std::clamp((int)std::lround((v[k * 3 + 2] - h.origin[2]) / h.zScale), -32767, 32767);
         }
-        t.flags = (uint16_t)(std::fabs(nz) / len < W3D_WALK_MIN_NZ ? W3D_COLL_WALL : 0u);
+        t.flags = (uint16_t)((std::fabs(nz) / len < W3D_WALK_MIN_NZ ? W3D_COLL_WALL : 0u) | (model ? W3D_COLL_M2 : 0u));
         const uint32_t ti = (uint32_t)q.size();
         q.push_back(t);
         const int cx0 = std::clamp((int)std::floor(std::min({lx[0], lx[1], lx[2]}) / cs), 0, (int)N - 1);

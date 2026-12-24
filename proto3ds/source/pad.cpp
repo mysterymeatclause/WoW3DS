@@ -49,6 +49,8 @@ bool PadConfig::load(const char* path) {
         else if (!strcmp(key, "fsr") && v >= 0 && v <= 4) fsr = (int)v;   // 7.27: off / sharp / 320 / 240 / 200
         else if (!strcmp(key, "doodads")) doodads = v != 0;
         else if (!strcmp(key, "stats")) showStats = v != 0;
+        else if (!strcmp(key, "meter")) meter = v != 0;
+        else if (!strcmp(key, "roleplay")) roleplay = v != 0;
         else if (!strcmp(key, "effects")) effects = v < 0 ? 0 : v > 2 ? 2 : v;
         else if (!strcmp(key, "bigtext")) bigText = v != 0;
         else if (!strcmp(key, "dimhud")) dimHud = v != 0;
@@ -90,6 +92,7 @@ std::string PadConfig::text() const {
             ambVol, topMode, fsr, effects, showStats ? 1 : 0, groundCast, perfLog ? 1 : 0, gpuKick ? 1 : 0, vsync ? 1 : 0, fadeIn ? 1 : 0, horizon,
             staticBatch ? 1 : 0, lodPixels, doodadRange, doodadWide, pvs ? 1 : 0, interiorFar ? 1 : 0, hlod);
     if (n < (int)sizeof b) n += snprintf(b + n, sizeof b - (size_t)n, "pace %d\nautodetail %d\nghostfog %.2f\nminimap %d\n", pace, autoDetail ? 1 : 0, ghostFog, minimap ? 1 : 0);   // 6.71
+    if (n < (int)sizeof b) n += snprintf(b + n, sizeof b - (size_t)n, "meter %d\nroleplay %d\n", meter ? 1 : 0, roleplay ? 1 : 0);
     return std::string(b, (size_t)std::max(0, std::min(n, (int)sizeof b - 1)));
 }
 

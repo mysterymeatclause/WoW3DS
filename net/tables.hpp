@@ -20,6 +20,8 @@ public:
     bool load(const char* path);
     bool loaded() const { return !trees_.empty(); }
     void add(const TalentTree& t) { trees_.push_back(t); }
+    // 3.3.5a hunter pets: the tree of a creature family (null: not known, or a file from an older converter)
+    const TalentTree* petTree(uint32_t family) const;
     void add(const Talent& t) { talents_.push_back(t); }
     // The trees of a class (1 warrior .. 11 druid), in their order (Arms, Fury, Protection).
     std::vector<const TalentTree*> treesFor(uint32_t classId) const;
@@ -35,6 +37,36 @@ public:
 private:
     std::vector<TalentTree> trees_;
     std::vector<Talent> talents_;
+    std::unordered_map<uint32_t, uint32_t> petTreeMask_;   // tree -> pet talent types (bits)
+    std::unordered_map<uint32_t, uint32_t> familyType_;    // creature family -> pet talent type
+};
+
+// barber.txt (3.3.5a, BarberShopStyle.dbc, GtBarberShopCostBase.dbc, CharSections.dbc)
+struct BarberStyle { uint32_t id = 0, type = 0, race = 0, sex = 0, data = 0; std::string name; };
+class BarberTable {
+public:
+    bool load(const char* path);
+    bool loaded() const { return !styles_.empty(); }
+    // styles of one kind (0 hair, 2 facial hair / earrings ..., 3 skin) for a race and sex, by their data value
+    std::vector<const BarberStyle*> styles(uint32_t type, uint32_t race, uint32_t sex) const;
+    std::vector<uint8_t> hairColors(uint32_t race, uint32_t sex) const;
+    float baseCost(uint32_t level) const;
+private:
+    std::vector<BarberStyle> styles_;
+    std::unordered_map<uint32_t, std::vector<uint8_t>> colors_;   // race * 2 + sex
+    std::unordered_map<uint32_t, float> cost_;                    // level
+};
+
+// titles.txt (3.3.5a, CharTitles.dbc): the texts have %s where the name goes
+struct Title { uint32_t id = 0, bit = 0; std::string male, female; };
+class TitleTable {
+public:
+    bool load(const char* path);
+    bool loaded() const { return !titles_.empty(); }
+    const std::vector<Title>& all() const { return titles_; }
+    const Title* byBit(uint32_t bit) const;
+private:
+    std::vector<Title> titles_;
 };
 
 // skills.txt (SkillLine.dbc, stage 6.19): the names, categories and descriptions behind the skill ids of the player's fields.

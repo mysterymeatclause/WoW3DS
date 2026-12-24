@@ -78,8 +78,12 @@ bool convertSpellEffects(const Options& oIn, const DataDir& data, PackWriter& pa
     // 1.12 (no weapon effects yet): 3 head, 4 chest, 5 base, 6 left hand, 7 right hand, 8 breath, 9..11 special, 12 world,
     // 13 the kit's sound (5.35b: WoWee's 11..13 for the specials read sound ids as effects). A column is used only when
     // most of its values name an effect: a column of sounds or flags never does.
-    const Col cols[] = {{6, W3D_SLOT_LHAND}, {7, W3D_SLOT_RHAND}, {9, W3D_SLOT_CHEST}, {5, W3D_SLOT_BASE}, {4, W3D_SLOT_CHEST},
+    Col cols[] = {{6, W3D_SLOT_LHAND}, {7, W3D_SLOT_RHAND}, {9, W3D_SLOT_CHEST}, {5, W3D_SLOT_BASE}, {4, W3D_SLOT_CHEST},
                         {3, W3D_SLOT_HEAD}, {8, W3D_SLOT_HEAD}, {10, W3D_SLOT_CHEST}, {11, W3D_SLOT_CHEST}, {12, W3D_SLOT_BASE}};
+    // 3.3.5a (38 fields) has two weapon effects at 9 and 10: the specials are 11..13 and the world effect 14
+    const Col colsWotlk[] = {{6, W3D_SLOT_LHAND}, {7, W3D_SLOT_RHAND}, {11, W3D_SLOT_CHEST}, {5, W3D_SLOT_BASE}, {4, W3D_SLOT_CHEST},
+                             {3, W3D_SLOT_HEAD}, {8, W3D_SLOT_HEAD}, {12, W3D_SLOT_CHEST}, {13, W3D_SLOT_CHEST}, {14, W3D_SLOT_BASE}};
+    if (svk.fields >= 38) std::copy(std::begin(colsWotlk), std::end(colsWotlk), cols);
     bool colOk[64] = {};
     for (const Col& c : cols) {
         if (c.c >= svk.fields || c.c >= 64) continue;

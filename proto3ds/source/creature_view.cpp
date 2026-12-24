@@ -104,6 +104,7 @@ int idleSeq(const uint8_t* blob, const CreatureSeen& c) {
         }
         if (s >= 0) return s;
     }
+    if ((c.casting == 1 || c.casting == 2) && c.precastAnim && (s = findSeq(blob, {c.precastAnim})) >= 0) return s;
     switch (c.casting) {
         case 1: s = findSeq(blob, {W3D_ANIM_READY_SPELL_DIRECTED, W3D_ANIM_SPELL_PRECAST, W3D_ANIM_READY_SPELL_OMNI}); break;
         case 2: s = findSeq(blob, {W3D_ANIM_READY_SPELL_OMNI, W3D_ANIM_SPELL_PRECAST, W3D_ANIM_READY_SPELL_DIRECTED}); break;
@@ -140,10 +141,15 @@ int idleSeq(const uint8_t* blob, const CreatureSeen& c) {
         s = readySeq(blob, c.weapon);
         if (s >= 0) return s;
     }
+    if (c.stealth && !c.swimming) {
+        s = findSeq(blob, {W3D_ANIM_STEALTH_STAND});
+        if (s >= 0) return s;
+    }
     if (c.swimming) {
         s = findSeq(blob, {W3D_ANIM_SWIM_IDLE});
         if (s >= 0) return s;
     }
+    if (c.hover && (s = findSeq(blob, {W3D_ANIM_FLY_STAND, W3D_ANIM_HOVER})) >= 0) return s;
     return findSeq(blob, {W3D_ANIM_STAND});
 }
 
@@ -153,6 +159,11 @@ int moveSeq(const uint8_t* blob, const CreatureSeen& c, float* rate) {
     const bool strafeOnly = (c.moveFlags & (kStrafeLeft | kStrafeRight)) && !(c.moveFlags & (kForward | kBackward));
     const bool left = (c.moveFlags & kStrafeLeft) != 0;
     int s = -1;
+    if (c.hover && (s = c.speed < 4.5f ? findSeq(blob, {W3D_ANIM_FLY_WALK, W3D_ANIM_FLY_RUN})
+                                       : findSeq(blob, {W3D_ANIM_FLY_RUN, W3D_ANIM_FLY_WALK})) >= 0) {
+        *rate = moveRate(blob, s, c.speed);
+        return s;
+    }
     if (c.swimming) {
         if (back) s = findSeq(blob, {W3D_ANIM_SWIM_BACKWARDS, W3D_ANIM_SWIM});
         else if (strafeOnly) s = findSeq(blob, {(uint16_t)(left ? W3D_ANIM_SWIM_LEFT : W3D_ANIM_SWIM_RIGHT), W3D_ANIM_SWIM});
@@ -166,6 +177,7 @@ int moveSeq(const uint8_t* blob, const CreatureSeen& c, float* rate) {
             return s;
         }
     }
+    if (s < 0 && c.stealth && !c.swimming) s = findSeq(blob, {W3D_ANIM_STEALTH_WALK});   // any speed
     if (s < 0) s = c.speed < 4.5f ? findSeq(blob, {W3D_ANIM_WALK, W3D_ANIM_RUN}) : findSeq(blob, {W3D_ANIM_RUN, W3D_ANIM_WALK});
     *rate = moveRate(blob, s, c.speed);
     return s;
@@ -328,7 +340,8 @@ AnimChoice UnitAnimator::update(const uint8_t* blob, const CreatureSeen& c, bool
         }
         if (pendCast_ && !moving) {
             // 6.36: a cast that opened / gathered a game object ends with getting up, not with a spell release
-            int s = c.castGoObject ? findSeq(blob, {W3D_ANIM_KNEEL_END}) : castGoSeq(blob, c.castGoLook, c.castGoDirected);
+            int s = c.castGoObject ? findSeq(blob, {W3D_ANIM_KNEEL_END}) : c.castGoAnim ? findSeq(blob, {c.castGoAnim}) : -1;
+            if (s < 0 && !c.castGoObject) s = castGoSeq(blob, c.castGoLook, c.castGoDirected);
             if (s >= 0) startOneShot(blob, s, kPrioCast, nowMs, age(pendCast_));
             pendCast_ = 0;
         }
@@ -378,7 +391,7 @@ AnimChoice UnitAnimator::update(const uint8_t* blob, const CreatureSeen& c, bool
         if (s < 0) { s = findSeq(blob, {W3D_ANIM_DEAD, W3D_ANIM_STAND}); a.loop = true; }
     } else if (riding) {
         s = findSeq(blob, {W3D_ANIM_MOUNT, W3D_ANIM_SIT_GROUND, W3D_ANIM_STAND});
-    } else if (c.flying) {   // a taxi mount in the air
+    } else if (c.flying && !c.hover) {   // a taxi mount in the air
         s = findSeq(blob, {W3D_ANIM_FLY, W3D_ANIM_RUN, W3D_ANIM_WALK, W3D_ANIM_STAND});
     } else if (c.stunned) {
         s = findSeq(blob, {W3D_ANIM_STUN, W3D_ANIM_STAND});
@@ -490,6 +503,7 @@ void updateWorn(UnitWorn& w, const CreatureSeen& c, int slot) {
     uint32_t id[2] = {0, 0};
     if (slot == W3D_EQ_HEAD) {
         if (c.lookParts.race >= 1 && c.lookParts.race <= 8) id[0] = d.helm[(c.lookParts.race - 1) * 2 + (c.lookParts.sex & 1)];
+        else if (c.lookParts.race == 10 || c.lookParts.race == 11) id[0] = d.helmBc[(c.lookParts.race - 10) * 2 + (c.lookParts.sex & 1)];
     } else if (slot == W3D_EQ_SHOULDERS) {
         id[0] = d.model[0] ? d.model[0] : d.model[1];
         id[1] = d.model[1] ? d.model[1] : d.model[0];
@@ -667,6 +681,7 @@ void CreatureView::update(const std::vector<CreatureSeen>& seen, uint32_t nowMs,
             float f = fadeIn && age < kFadeMs ? (float)age / (float)kFadeMs : 1.0f;
             if (fadeIn) f = std::min(f, c.farFade);
             ci.fade = f >= 0.97f ? 1.0f : f;
+            if (c.stealth) ci.fade = std::min(ci.fade, 0.45f);
             if (c.ghost) { ci.fade = std::min(ci.fade, 0.5f); ci.tint = 0x00FFC890u; }   // 6.62: R 0x90, G 0xC8, B 0xFF
         }
         ci.guid = c.guid;

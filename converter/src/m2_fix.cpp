@@ -15,6 +15,7 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 namespace w3d {
@@ -112,5 +113,20 @@ wowee::pipeline::M2Model loadM2(const std::vector<uint8_t>& bytes) {
     return m;
 }
 std::atomic<size_t> g_m2TracksFixed{0};
+
+// 3.3.5a: sequences without flag 0x20 keep their keys in <model><id:04>-<variation:02>.anim next to the model.
+void loadExternalAnims(const DataDir& data, const std::string& m2Path, const std::vector<uint8_t>& bytes,
+                       wowee::pipeline::M2Model& m) {
+    if (m.version < 264) return;
+    const size_t dot = m2Path.rfind('.');
+    if (dot == std::string::npos) return;
+    for (uint32_t si = 0; si < m.sequences.size(); ++si) {
+        if (m.sequences[si].flags & 0x20) continue;   // embedded
+        char tail[32];
+        std::snprintf(tail, sizeof tail, "%04u-%02u.anim", (unsigned)m.sequences[si].id, (unsigned)m.sequences[si].variationIndex);
+        std::vector<uint8_t> anim;
+        if (data.read(m2Path.substr(0, dot) + tail, anim)) wowee::pipeline::M2Loader::loadAnimFile(bytes, anim, si, m);
+    }
+}
 
 }  // namespace w3d

@@ -57,6 +57,41 @@ void HudList::rect(int x, int y, int w, int h, uint32_t color) {
     quad(x, y, x + w, y + h, 0, 0, 0, 0, color, ui::kTexNone, kHudFlat);
 }
 
+void HudList::mark(int x, int y, int size, int icon) {
+    if (icon < 0 || icon > 7 || size < 5) return;
+    static const char* const art[8][9] = {
+        {"....#....", "....#....", "...###...", "#########", ".#######.", "..#####..", "..##.##..", ".##...##.", ".#.....#."},
+        {"..#####..", ".#######.", "#########", "#########", "#########", "#########", "#########", ".#######.", "..#####.."},
+        {"....#....", "...###...", "..#####..", ".#######.", "#########", ".#######.", "..#####..", "...###...", "....#...."},
+        {"#########", "#########", ".#######.", ".#######.", "..#####..", "..#####..", "...###...", "...###...", "....#...."},
+        {"...####..", ".####....", ".###.....", "###......", "###......", "###......", ".###.....", ".####....", "...####.."},
+        {"#########", "#########", "#########", "#########", "#########", "#########", "#########", "#########", "#########"},
+        {"##.....##", "###...###", ".###.###.", "..#####..", "...###...", "..#####..", ".###.###.", "###...###", "##.....##"},
+        {"..#####..", ".#######.", "#########", "#..###..#", "#..###..#", "####.####", ".#######.", "..#.#.#..", "..#.#.#.."},
+    };
+    static const uint32_t col[8] = {hudRgba(255, 225, 40), hudRgba(255, 135, 20), hudRgba(205, 80, 255), hudRgba(40, 215, 60),
+                                    hudRgba(180, 205, 240), hudRgba(45, 125, 255), hudRgba(240, 45, 45), hudRgba(238, 238, 238)};
+    auto paint = [&](int ox, int oy, uint32_t c) {
+        for (int row = 0; row < 9; ++row) {
+            const int y0 = oy + row * size / 9, y1 = oy + (row + 1) * size / 9;
+            if (y1 <= y0) continue;
+            for (int i = 0; i < 9;) {
+                if (art[icon][row][i] != '#') { ++i; continue; }
+                int j = i;
+                while (j < 9 && art[icon][row][j] == '#') ++j;
+                rect(ox + i * size / 9, y0, j * size / 9 - i * size / 9, y1 - y0, c);
+                i = j;
+            }
+        }
+    };
+    const uint32_t dark = hudRgba(0, 0, 0, 200);   // an outline, so it reads over snow and sky
+    paint(x - 1, y, dark);
+    paint(x + 1, y, dark);
+    paint(x, y - 1, dark);
+    paint(x, y + 1, dark);
+    paint(x, y, col[icon]);
+}
+
 void HudList::outline(int x, int y, int w, int h, uint32_t color) {
     rect(x, y, w, 1, color);
     rect(x, y + h - 1, w, 1, color);

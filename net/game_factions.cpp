@@ -48,13 +48,13 @@ Rank GameSession::standing(const FactionInfo& f, int32_t* value) const {
     uint32_t race = me ? raceOf(*me) : 0, cls = me ? classOf(*me) : 0;
     int idx = f.indexFor(bitOf(race), bitOf(cls));
     if (idx >= 0) v = f.base[idx];
-    if (f.repIndex >= 0 && f.repIndex < 64 && rep.list[f.repIndex].known) v += rep.list[f.repIndex].standing;
+    if (f.repIndex >= 0 && f.repIndex < 128 && rep.list[f.repIndex].known) v += rep.list[f.repIndex].standing;
     if (value) *value = v;
     return standingToRank(v);
 }
 
 bool GameSession::atWarWith(const FactionInfo& f) const {
-    if (f.repIndex >= 0 && f.repIndex < 64 && rep.list[f.repIndex].known)
+    if (f.repIndex >= 0 && f.repIndex < 128 && rep.list[f.repIndex].known)
         return (rep.list[f.repIndex].flags & FactionStateFlag::AtWar) != 0;
     // no server state yet (replays): the default flags of Faction.dbc for our race/class
     const WorldObject* me = selfObject();
@@ -67,7 +67,7 @@ bool GameSession::atWarWith(const FactionInfo& f) const {
 std::vector<GameSession::RepLine> GameSession::reputations() const {
     std::vector<RepLine> out;
     if (!rep.initialized) return out;
-    for (int i = 0; i < 64; ++i) {
+    for (int i = 0; i < 128; ++i) {
         const FactionInfo* f = factions.byRepIndex(i);
         if (!f) continue;
         const ReputationState::Entry& e = rep.list[i];
@@ -179,7 +179,7 @@ bool GameSession::handleFactions(uint16_t op, const Bytes& data, uint32_t nowMs)
             for (uint32_t i = 0; i < n; ++i) {
                 uint8_t flags = r.u8();
                 int32_t st = clampStanding(r.u32());
-                if (i < 64) rep.list[i] = {true, flags, st};
+                if (i < 128) rep.list[i] = {true, flags, st};
             }
             rep.initialized = true;
             return true;
@@ -190,7 +190,7 @@ bool GameSession::handleFactions(uint16_t op, const Bytes& data, uint32_t nowMs)
             for (uint32_t i = 0; i < n; ++i) {
                 uint32_t idx = r.u32();
                 int32_t st = clampStanding(r.u32());
-                if (idx >= 64) continue;
+                if (idx >= 128) continue;
                 ReputationState::Entry& e = rep.list[idx];
                 const FactionInfo* f = factions.byRepIndex((int32_t)idx);
                 int32_t before = 0;
@@ -225,7 +225,7 @@ bool GameSession::handleFactions(uint16_t op, const Bytes& data, uint32_t nowMs)
         case SMSG_SET_FACTION_ATWAR: {
             uint32_t idx = r.u32();
             uint8_t flags = r.u8();
-            if (r.bad || idx >= 64) return true;
+            if (r.bad || idx >= 128) return true;
             ReputationState::Entry& e = rep.list[idx];
             e.known = true;
             if (flags & FactionStateFlag::AtWar) e.flags |= FactionStateFlag::AtWar;
@@ -234,7 +234,7 @@ bool GameSession::handleFactions(uint16_t op, const Bytes& data, uint32_t nowMs)
         }
         case SMSG_SET_FACTION_VISIBLE: {
             uint32_t idx = r.u32();
-            if (!r.bad && idx < 64) { rep.list[idx].known = true; rep.list[idx].flags |= FactionStateFlag::Visible; }
+            if (!r.bad && idx < 128) { rep.list[idx].known = true; rep.list[idx].flags |= FactionStateFlag::Visible; }
             return true;
         }
         default:

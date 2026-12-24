@@ -454,6 +454,7 @@ std::vector<uint8_t> buildModelBlob(ModelSource& m, int maxTris, size_t* trisOut
     for (auto& s : m.subs) {
         auto& d = merged[{s.texId, s.blend, s.flags, s.tag, s.uvAnim}];
         d.texId = s.texId; d.blend = s.blend; d.flags = s.flags; d.tag = s.tag; d.uvAnim = s.uvAnim;
+        d.standIn = d.standIn || s.standIn;
         d.idx.insert(d.idx.end(), s.idx.begin(), s.idx.end());
     }
     std::vector<ModelSource::Sub> subs;
@@ -542,6 +543,7 @@ std::vector<uint8_t> buildModelBlob(ModelSource& m, int maxTris, size_t* trisOut
             return u[0] == w[0] && u[1] == w[1] && u[2] == w[2];
         };
         for (auto& s : subs) {
+            if (s.standIn) continue;   // zero-sized on purpose: without it particle-only effects and invisible walls were lost
             size_t w = 0;
             for (size_t t = 0; t + 2 < s.idx.size(); t += 3) {
                 const uint32_t a = s.idx[t], b = s.idx[t + 1], c = s.idx[t + 2];
@@ -1032,11 +1034,18 @@ static void fxFadeAt(const wowee::pipeline::M2Model& m, const FxFade& f, int seq
     rgba[0] = rgba[1] = rgba[2] = rgba[3] = 1.0f;
     if (f.weight >= 0 && (size_t)f.weight < m.textureWeightTracks.size()) {
         using namespace wowee::rendering::m2_track;
-        const float fallback = (size_t)f.weight < m.textureWeights.size() ? m.textureWeights[(size_t)f.weight] : 1.0f;
+        const float fallback = m.version >= 264 ? 1.0f : (size_t)f.weight < m.textureWeights.size() ? m.textureWeights[(size_t)f.weight] : 1.0f;
         rgba[3] = std::clamp(sampleFloat(m.textureWeightTracks[(size_t)f.weight], seq, tms, tms, m.globalSequenceDurations, fallback), 0.0f, 1.0f);
     }
     if (f.color >= 0) {
-        if ((size_t)f.color < m.colorAlphas.size()) rgba[3] *= std::clamp(m.colorAlphas[(size_t)f.color], 0.0f, 1.0f);
+        const float rest = (size_t)f.color < m.colorAlphas.size() ? m.colorAlphas[(size_t)f.color] : 1.0f;
+        float a = rest;
+        // 3.3.5a: a swipe or a slash starts at alpha 0 and fades in - its first key is not how it looks throughout
+        if (m.version >= 264 && (size_t)f.color < m.colorAlphaTracks.size()) {
+            using namespace wowee::rendering::m2_track;
+            a = sampleFloat(m.colorAlphaTracks[(size_t)f.color], seq, tms, tms, m.globalSequenceDurations, 1.0f);
+        }
+        rgba[3] *= std::clamp(a, 0.0f, 1.0f);
         if ((size_t)f.color < m.colorRGB.size()) {
             const glm::vec3 c = m.colorRGB[(size_t)f.color];
             if (c.r + c.g + c.b > 0.02f)
@@ -1195,6 +1204,61 @@ uint32_t addModelFromGame(PackWriter& pack, const DataDir& data, const std::stri
     }
 }
 
+std::vector<float> m2CollisionTris(const wowee::pipeline::M2Model& m, const Options& o, bool collisionOnly, bool* simplified) {
+    if (simplified) *simplified = false;
+    if (m.collisionIndices.empty() || m.collisionVertices.empty()) return {};
+    std::vector<uint32_t> ci;
+    for (size_t k = 0; k + 2 < m.collisionIndices.size(); k += 3) {
+        uint16_t i0 = m.collisionIndices[k], i1 = m.collisionIndices[k + 1], i2 = m.collisionIndices[k + 2];
+        if (i0 >= m.collisionVertices.size() || i1 >= m.collisionVertices.size() ||
+            i2 >= m.collisionVertices.size()) continue;
+        ci.insert(ci.end(), {i0, i1, i2});
+    }
+    // Budget per model (COLL lives in the 3DS heap for every resident tile): simplify with
+    // a small error and no sloppy fallback, so walls never get holes.
+    size_t srcTris = ci.size() / 3;
+    if (o.doodadCollTris > 0 && srcTris > (size_t)o.doodadCollTris) {
+        std::vector<uint32_t> out(ci.size());
+        float err = 0;
+        // 6.14: the shape error is bounded in yards (a bridge or a platform must not sag by 2% of its length): the budget
+        // is met only as far as 0.15 yd allows; a model that needs more than 4x the budget for that falls back to the
+        // old relative error (the heap is the limit).
+        size_t n = meshopt_simplify(out.data(), ci.data(), ci.size(), &m.collisionVertices[0].x,
+                                    m.collisionVertices.size(), sizeof(m.collisionVertices[0]),
+                                    (size_t)o.doodadCollTris * 3, 0.15f, meshopt_SimplifyErrorAbsolute, &err);
+        if (n / 3 > (size_t)o.doodadCollTris * 4)
+            n = meshopt_simplify(out.data(), ci.data(), ci.size(), &m.collisionVertices[0].x,
+                                 m.collisionVertices.size(), sizeof(m.collisionVertices[0]),
+                                 (size_t)o.doodadCollTris * 3, 0.02f, 0, &err);
+        if (n >= 3) {
+            out.resize(n);
+            ci.swap(out);
+            if (simplified) *simplified = true;
+        }
+    }
+    // The collision hull of a thin model (the beams and rails round a platform: Silverpine's Rot Hide Graveyard) can be
+    // wider than what is drawn - an invisible wall. A drawn model's hull is held inside its drawn extent (plus 5 cm).
+    // A collision-only model has nothing drawn: kept as it is.
+    bool clampToDrawn = !collisionOnly && m.vertices.size() >= 4;
+    glm::vec3 dmin(1e30f), dmax(-1e30f);
+    if (clampToDrawn) {
+        for (const auto& dv : m.vertices) { dmin = glm::min(dmin, dv.position); dmax = glm::max(dmax, dv.position); }
+        const glm::vec3 ext = dmax - dmin;
+        if (!(ext.x > 0.01f || ext.y > 0.01f || ext.z > 0.01f)) clampToDrawn = false;
+        dmin -= glm::vec3(0.05f); dmax += glm::vec3(0.05f);
+    }
+    std::vector<float> c;
+    c.reserve(ci.size() * 3);
+    for (size_t k = 0; k + 2 < ci.size(); k += 3) {
+        for (uint32_t vi : {ci[k], ci[k + 1], ci[k + 2]}) {
+            glm::vec3 v = m.collisionVertices[vi];
+            if (clampToDrawn) v = glm::clamp(v, dmin, dmax);
+            c.insert(c.end(), {v.x, v.y, v.z});
+        }
+    }
+    return c;
+}
+
 static uint32_t addModelFromGameImpl(PackWriter& pack, const DataDir& data, const std::string& m2PathIn,
                                      const Options& o, ConvStats& st) {
     std::string m2Path = wowee::pipeline::modelPathToM2(m2PathIn);
@@ -1205,8 +1269,17 @@ static uint32_t addModelFromGameImpl(PackWriter& pack, const DataDir& data, cons
     progress(false, "tile %d_%d: models %zu, buildings %zu, textures %zu", o.tileX, o.tileY, st.modelsOk, st.wmoOk,
              st.texturesOk);
     std::vector<uint8_t> bytes;
+    // why a spell effect's model was left out, with what was read of it
+    auto effectFailed = [&](const char* why, const wowee::pipeline::M2Model* m) {
+        if (!o.fxSpell) return;
+        if (!m) std::printf("  effect model failed: %s (%s)\n", m2Path.c_str(), why);
+        else std::printf("  effect model failed: %s (%s; version %u, %zu bytes, %zu vertices, %zu indices, %zu batches, %zu emitters)\n",
+                         m2Path.c_str(), why, (unsigned)m->version, bytes.size(), m->vertices.size(), m->indices.size(),
+                         m->batches.size(), m->particleEmitters.size());
+    };
     if (!data.read(m2Path, bytes)) {
         if (o.verbose) std::fprintf(stderr, "  model missing: %s\n", m2Path.c_str());
+        effectFailed("not in the client files", nullptr);
         ++st.modelsFailed;
         return 0;
     }
@@ -1220,6 +1293,7 @@ static uint32_t addModelFromGameImpl(PackWriter& pack, const DataDir& data, cons
     const bool collWanted = !o.noFloors && !o.noDoodadColl;
     const bool hasCollMesh = collWanted && !mdl.collisionIndices.empty() && !mdl.collisionVertices.empty();
     if (mdl.vertices.empty() && !particlesOnly && !hasCollMesh) {
+        effectFailed("no mesh and no particles", &mdl);
         ++st.modelsFailed;
         return 0;
     }
@@ -1228,6 +1302,7 @@ static uint32_t addModelFromGameImpl(PackWriter& pack, const DataDir& data, cons
         std::vector<uint8_t> skin;
         if (data.read(wowee::pipeline::skinPathForM2(m2Path), skin)) wowee::pipeline::M2Loader::loadSkin(skin, mdl);
     }
+    loadExternalAnims(data, m2Path, bytes, mdl);
     const bool collisionOnly = !particlesOnly && hasCollMesh && (mdl.vertices.empty() || mdl.batches.empty() || mdl.indices.empty());
     if (particlesOnly || collisionOnly) {
         mdl.vertices.resize(1);
@@ -1239,6 +1314,7 @@ static uint32_t addModelFromGameImpl(PackWriter& pack, const DataDir& data, cons
         if (collisionOnly) ++st.m2CollOnly; else ++st.fxParticleOnly;
     } else if (!mdl.isValid() || mdl.batches.empty()) {
         if (o.verbose) std::fprintf(stderr, "  model invalid: %s\n", m2Path.c_str());
+        effectFailed("mesh not readable", &mdl);
         ++st.modelsFailed;
         return 0;
     }
@@ -1408,21 +1484,23 @@ static uint32_t addModelFromGameImpl(PackWriter& pack, const DataDir& data, cons
         }
         src.subs.push_back(std::move(s));
     }
-    if (src.subs.empty() && (!glows.empty() || particlesOnly || collisionOnly)) {   // nothing but glow cards / particles: one empty triangle carries them
+    // (an effect whose mesh parts are never seen still shows its particles)
+    if (src.subs.empty() && (!glows.empty() || particlesOnly || collisionOnly || (o.fxSpell && !o.noFx && !mdl.particleEmitters.empty()))) {   // nothing but glow cards / particles: one empty triangle carries them
         ModelSource::Sub s;
         s.texId = UINT32_MAX;
         s.blend = W3D_BLEND_ADD;
         s.flags = 0;
         s.idx = {0, 0, 0};
+        s.standIn = true;
         src.subs.push_back(std::move(s));
     }
-    if (src.subs.empty()) { ++st.modelsFailed; return 0; }
+    if (src.subs.empty()) { effectFailed("no part is visible", &mdl); ++st.modelsFailed; return 0; }
 
     size_t tris = 0;
     int flipped = 0;
     auto blob = buildModelBlob(src, o.maxModelTris, &tris, &flipped, o.drawMaxError, o.drawWallError);
     st.m2SubsFlipped += flipped;
-    if (blob.empty()) { ++st.modelsFailed; return 0; }
+    if (blob.empty()) { effectFailed("nothing left after simplifying", &mdl); ++st.modelsFailed; return 0; }
     // ---- particle emitters (stage 5.32)
     std::vector<W3dFxEmitter> emitters;
     std::vector<uint32_t> fxTex;
@@ -1453,56 +1531,10 @@ static uint32_t addModelFromGameImpl(PackWriter& pack, const DataDir& data, cons
     }
     pack.add(W3D_ENTRY_MODEL, id, std::move(blob));
     // Bounding (collision) triangles for walls/floors of every placement of this model.
-    if (!o.noFloors && !o.noDoodadColl && !mdl.collisionIndices.empty() && !mdl.collisionVertices.empty()) {
-        std::vector<uint32_t> ci;
-        for (size_t k = 0; k + 2 < mdl.collisionIndices.size(); k += 3) {
-            uint16_t i0 = mdl.collisionIndices[k], i1 = mdl.collisionIndices[k + 1], i2 = mdl.collisionIndices[k + 2];
-            if (i0 >= mdl.collisionVertices.size() || i1 >= mdl.collisionVertices.size() ||
-                i2 >= mdl.collisionVertices.size()) continue;
-            ci.insert(ci.end(), {i0, i1, i2});
-        }
-        // Budget per model (COLL lives in the 3DS heap for every resident tile): simplify with
-        // a small error and no sloppy fallback, so walls never get holes.
-        size_t srcTris = ci.size() / 3;
-        if (o.doodadCollTris > 0 && srcTris > (size_t)o.doodadCollTris) {
-            std::vector<uint32_t> out(ci.size());
-            float err = 0;
-            // 6.14: the shape error is bounded in yards (a bridge or a platform must not sag by 2% of its length): the budget
-            // is met only as far as 0.15 yd allows; a model that needs more than 4x the budget for that falls back to the
-            // old relative error (the heap is the limit).
-            size_t n = meshopt_simplify(out.data(), ci.data(), ci.size(), &mdl.collisionVertices[0].x,
-                                        mdl.collisionVertices.size(), sizeof(mdl.collisionVertices[0]),
-                                        (size_t)o.doodadCollTris * 3, 0.15f, meshopt_SimplifyErrorAbsolute, &err);
-            if (n / 3 > (size_t)o.doodadCollTris * 4)
-                n = meshopt_simplify(out.data(), ci.data(), ci.size(), &mdl.collisionVertices[0].x,
-                                     mdl.collisionVertices.size(), sizeof(mdl.collisionVertices[0]),
-                                     (size_t)o.doodadCollTris * 3, 0.02f, 0, &err);
-            if (n >= 3) {
-                out.resize(n);
-                ci.swap(out);
-                ++st.m2CollSimplified;
-            }
-        }
-        // The collision hull of a thin model (the beams and rails round a platform: Silverpine's Rot Hide Graveyard) can be
-        // wider than what is drawn - an invisible wall. A drawn model's hull is held inside its drawn extent (plus 5 cm).
-        // A collision-only model has nothing drawn: kept as it is.
-        bool clampToDrawn = !collisionOnly && mdl.vertices.size() >= 4;
-        glm::vec3 dmin(1e30f), dmax(-1e30f);
-        if (clampToDrawn) {
-            for (const auto& dv : mdl.vertices) { dmin = glm::min(dmin, dv.position); dmax = glm::max(dmax, dv.position); }
-            const glm::vec3 ext = dmax - dmin;
-            if (!(ext.x > 0.01f || ext.y > 0.01f || ext.z > 0.01f)) clampToDrawn = false;
-            dmin -= glm::vec3(0.05f); dmax += glm::vec3(0.05f);
-        }
-        std::vector<float> c;
-        c.reserve(ci.size() * 3);
-        for (size_t k = 0; k + 2 < ci.size(); k += 3) {
-            for (uint32_t vi : {ci[k], ci[k + 1], ci[k + 2]}) {
-                glm::vec3 v = mdl.collisionVertices[vi];
-                if (clampToDrawn) v = glm::clamp(v, dmin, dmax);
-                c.insert(c.end(), {v.x, v.y, v.z});
-            }
-        }
+    if (!o.noFloors && !o.noDoodadColl) {
+        bool simplified = false;
+        std::vector<float> c = m2CollisionTris(mdl, o, collisionOnly, &simplified);
+        if (simplified) ++st.m2CollSimplified;
         if (!c.empty()) {
             st.m2Coll[id] = std::move(c);
             ++st.m2CollModels;

@@ -72,6 +72,7 @@ public:
         bool quit = false, freeCamera = false, showDebug = false;
         bool characters = false;      // START menu "Characters": log out to the character list
         bool configChanged = false, layoutChanged = false;
+        bool rpChanged = false;       // our roleplay profile is to be written to its file
         bool graphicsChanged = false; // draw distance / crowd / doodads changed in Settings
         bool soundChanged = false;    // a volume changed in Settings
         std::vector<const char*> sounds;   // events to play this frame (audio.cpp names)
@@ -101,18 +102,26 @@ public:
         Stable,    // UI stage 13: the stable master (hunters)
         Roll,      // 6.88: a group loot roll (Need / Greed / Pass)
         Book,      // WoWVita: a book, letter or plaque being read
+        Prompt,    // 3.3.5a: the dungeon finder asks (role, group found, vote to kick), or a battleground spot is ready
+        Roleplay,  // roleplay profiles (game_ui_rp.cpp)
+        GuildBank,   // 3.3.5a guild vault
+        Calendar,    // 3.3.5a (game_ui_extras.cpp)
+        Barber,      // 3.3.5a barber chair (the character window shows on the top screen)
     };
     Panel panel(const w3n::GameSession& g) const;   // what the centre area shows now
     Tab tab() const { return tab_; }
     // UI stage 14: the Equipment page is shown (no window over it): the top screen shows the character window instead of the HUD
-    bool charSheetOpen(const w3n::GameSession& g) const { return tab_ == Tab::Bags && subBags_ == 1 && panel(g) == Panel::Tabs; }
+    bool charSheetOpen(const w3n::GameSession& g) const {
+        const Panel p = panel(g);
+        return p == Panel::Barber || (tab_ == Tab::Bags && subBags_ == 1 && p == Panel::Tabs);
+    }
     bool pinned() const { return pinned_; }
     uint64_t aimed() const { return aim_; }          // unit under the C-Stick ring (L/R held), 0 = none
     int shownSet() const { return shownSet_; }       // hotbar set on the bars
     bool binding() const { return bindArmed_; }
     bool dragging() const { return drag_.active; }
 
-    enum class Act : uint8_t {
+    enum class Act : uint16_t {
         Tab, Release, Reclaim, ResAccept, ResDecline, HealerYes, HealerNo, HealerTalk, LootItem, LootMoney, LootAll, LootClose,
         GossipOption, GossipClose, SelectItem, Use, Equip, Unequip, Destroy, BindItem, PagePrev, PageNext,
         UseOnItem, UseOnBack,   // 7.16: an item applied to another item (a lure on the fishing pole, a weapon oil)
@@ -130,7 +139,7 @@ public:
         SkillPick, SkillHeader, SkillAbandon, TalentWipe,   // 6.19: the skills page; WoWVita: trainer talent reset confirm
         SocialPick, FriendAdd, FriendRemove, IgnoreAdd, IgnoreRemove, Whisper, GroupInvite, GroupLeave, GroupKick,
         GroupPromote, GuildRefresh, GuildAccept, GuildDecline,
-        BankPick, BankDeposit, BankWithdraw, BankBuySlot, BankClose, BankMode,
+        BankPick, BankDeposit, BankWithdraw, BankBuySlot, BankClose, BankMode, BankBag,
         TaxiPick, TaxiFly, TaxiClose,
         MailPick, MailTakeMoney, MailTakeItem, MailDelete, MailCompose, MailSend, MailClose, MailBack, MailField,
         AuctionMode, AuctionSearch, AuctionPick, AuctionBuyout, AuctionBid, AuctionSell, AuctionSellPick,
@@ -144,6 +153,14 @@ public:
         PetOpen,     // the pet window (Combat strip, menu)
         PetCommand,  // arg = PetCmdId: attack / follow / stay / passive / defensive / aggressive
         PetCast,     // arg = spell of the pet's book
+        VehicleCast, VehicleLeave,   // 3.3.5a: arg = the vehicle's spell; get off
+        GemOpen, GemSocket, GemChoose, GemInsert, GemBack,   // 3.3.5a sockets (game_ui_gems.cpp)
+        GlyphPick, GlyphUse, GlyphRemove,                    // 3.3.5a glyphs: arg = slot / item
+        LogAchievements, AchCat, AchPick, AchBack,           // 3.3.5a (game_ui_features.cpp): arg = id
+        LfgRole, LfgToggle, LfgQueue, LfgLeave, LfgTeleport, LfgSetRoles, LfgAnswer, LfgVote,
+        BgQueue, BgGroup, BgBoard, BgColumn, BgLeave, BgPort, BgLater,   // battlegrounds (game_ui_pvp.cpp)
+        Rp,                                                   // roleplay profiles (rpAction)
+        Meter,                                                // the damage meter: arg 0 back, 1 open, 2 heal, 3 session, 4 reset, 5 top screen
         PetAuto,     // arg = spell: auto-cast on / off
         PetBind,     // arg = PetCmdId (< 100) or 100000 + spell: arm the hotbar binding
         PetRename, PetDismiss, PetSendAway, PetFeed, PetFeedPick,
@@ -157,6 +174,18 @@ public:
         CardLink,    // 6.94: the card's "To chat": the chat keyboard opens with the item's link at the start of the message
         ReadItem, BookNext, BookPrev, BookClose,   // WoWVita: reading
         CompanionCmd,   // P6-E: arg 0 stats, 1 gear, 2 bag, 3 auto-equip toggle, 4 role cycle (offline party)
+        // 3.3.5a grouping (game_ui_raid.cpp)
+        GroupView,      // arg = GroupPage
+        ReadyAsk, ToRaid, Assist, RaidMove, LootRule, LootQuality, LootMaster, LootGive, KickReason,
+        MarkMenu, MarkPick,                                // arg: 1 open / 0 close; icon or -1
+        Browse, BrowsePick, BrowseList, BrowseInvite, BrowseWhisper, BrowseComment,
+        // 3.3.5a odds and ends (game_ui_extras.cpp)
+        DiffDungeon, DiffRaid, ResetInst, SelfRes, ShowHelm, ShowCloak, GuildManage, GuildCommand, GuildMotd, SpecSwitch,
+        InspectAch, StatsToggle,
+        EquipSets, SetPick, SetWear, SetSave, SetDelete,
+        ArenaPage, ArenaPick, ArenaQueue, ArenaDo, VehicleSeat, VehicleRange, GbTab, GbMode, GbPick, GbWithdraw, GbDeposit, GbGold, GbBuy, GbRename, GbLog, GbClose,
+        CalView, CalPick, CalAnswer, CalDelete, CalInvite, CalField, CalCreate,   // calendar
+        BarberStep, BarberPay, BarberExit, TitlesView, TitleSet, PetTalents, PetTalPick, PetTalLearn,
     };
     // A tap region of the last draw (pixels). Long press shows info (kind 1 item entry / inventory index, 2 spell,
     // 3 aura spell); drag carries a spell (dragKind 1) or an item entry (2) to a hotbar slot.
@@ -260,6 +289,75 @@ private:
     void faceTarget(const w3n::GameSession& g, const Input& in, Output& out) const;
     std::vector<w3n::InvItem> listed(const w3n::GameSession& g) const;   // items of the current tab
     std::vector<uint32_t> bookSpells(const w3n::GameSession& g) const;    // the Spells tab
+    // 3.3.5a gems and glyphs (game_ui_gems.cpp)
+    void socketColors(const w3n::GameSession& g, const w3n::InvItem& it, uint8_t out[3]) const;
+    bool hasSockets(const w3n::GameSession& g, const w3n::InvItem& it) const;
+    std::vector<w3n::InvItem> gemsFor(w3n::GameSession& g, uint8_t color) const;
+    std::vector<w3n::InvItem> glyphsFor(w3n::GameSession& g, int slot) const;
+    void drawSockets(w3n::GameSession& g, const Input& in);
+    void drawGlyphs(w3n::GameSession& g, const Input& in);
+    uint64_t gemItem_ = 0, gemChoice_[3] = {0, 0, 0};
+    // 3.3.5a achievements and dungeon finder (game_ui_features.cpp)
+    void drawAchievements(w3n::GameSession& g, const Input& in);
+    void drawDungeons(w3n::GameSession& g, const Input& in);
+    void drawPrompt(w3n::GameSession& g, const Input& in);
+    void drawMeter(w3n::GameSession& g, const Input& in);
+    void drawPvp(w3n::GameSession& g, const Input& in);
+    void drawArena(w3n::GameSession& g, const Input& in);
+    void drawRoleplay(w3n::GameSession& g, const Input& in);
+    void openRp(w3n::GameSession& g, uint64_t guid, uint32_t nowMs);
+    void rpAction(w3n::GameSession& g, const Input& in, Output& out, int arg);
+    uint64_t rpView_ = 0;              // whose profile is shown (0: ours)
+    bool rpEdit_ = false, rpSave_ = false;
+    void drawBgInvite(w3n::GameSession& g, const Input& in);
+    bool bgAsks(const w3n::GameSession& g) const;
+    bool meterView_ = false, meterHeal_ = false, meterSession_ = false;
+    uint32_t achCat_ = 0, achPick_ = 0;
+    uint8_t lfgRoles_ = 8;                 // damage
+    std::vector<uint32_t> lfgPicked_;      // dungeon entries ticked
+    int gemPick_ = -1, glyphSel_ = -1;
+    // 3.3.5a grouping (game_ui_raid.cpp)
+    enum GroupPage : int { kGroupMembers, kGroupLoot, kGroupBrowser, kGroupMove, kGroupKick, kGroupInstances };
+    void drawGroup(w3n::GameSession& g, const Input& in);                  // Social > Group
+    int drawRaidFrames(w3n::GameSession& g, int x, int y, int limitY);     // Combat tab; returns the y below them
+    void drawAsk(w3n::GameSession& g, const Input& in);                    // summon, ready check
+    void drawMarkPicker(w3n::GameSession& g);
+    void drawMasterPick(w3n::GameSession& g);                              // who gets the loot slot lootGive_
+    void raidAction(w3n::GameSession& g, const Input& in, Act act, int arg);
+    static bool asksRaid(const w3n::GameSession& g) { return g.summon.active || g.readyCheck.answerPending; }
+    int groupView_ = kGroupMembers, lootGive_ = -1, browsePick_ = -1;
+    uint64_t groupPick_ = 0;         // the member being moved or voted out
+    bool markPick_ = false;
+    uint32_t browseEntry_ = 0;       // the raid being browsed
+    // 3.3.5a odds and ends (game_ui_extras.cpp)
+    void drawInstances(w3n::GameSession& g, const Input& in);
+    void drawGuildManage(w3n::GameSession& g, const Input& in);
+    void drawInspectAchievements(w3n::GameSession& g);
+    void drawEquipSets(w3n::GameSession& g, const Input& in);
+    void drawGuildBank(w3n::GameSession& g, const Input& in);
+    void drawCalendar(w3n::GameSession& g, const Input& in);
+    void drawBarber(w3n::GameSession& g);
+    void drawTitles(w3n::GameSession& g);
+    void drawPetTalents(w3n::GameSession& g);
+    bool petTalView_ = false;            // the pet window shows its talent tree
+    int petTalSel_ = 0;
+    void calendarAction(w3n::GameSession& g, const Input& in, Act act, int arg);
+    int calView_ = 0;                     // 0 the list, 1 one event, 2 a new event
+    std::string calTitle_;                // the new event being made up
+    int calType_ = 4, calDay_ = 1, calHour_ = 20, calMinute_ = 0;
+    bool calGuild_ = false;
+    uint32_t calArmMs_ = 0;               // Delete was tapped once
+    int gbMode_ = 0;                 // 0 the vault, 1 our bags, 2 gold, 3 the log
+    int gbSel_ = -1;                 // vault: the slot; bags: the index
+    bool gbMoneyLog_ = false;
+    uint32_t gbArmMs_ = 0;           // Buy tab was tapped once
+    bool setsView_ = false;          // Bags > Equipment > Sets
+    int setPick_ = -1;               // the set's index
+    uint32_t setArmMs_ = 0;          // Delete was tapped once
+    bool guildManage_ = false, inspectAch_ = false, achStats_ = false;
+    uint64_t guildPick_ = 0;
+    int guildArm_ = -1;              // the command a second tap confirms
+    uint32_t guildArmMs_ = 0;
     std::vector<w3n::InvItem> sellable(const w3n::GameSession& g) const;   // bags, not equipped, for the vendor
     void questPrimary(w3n::GameSession& g, const Input& in);              // Accept / Continue / Complete
     std::vector<int> trainerRows(const w3n::GameSession& g) const;   // indices into trainer.spells shown now
@@ -334,6 +432,7 @@ private:
     uint32_t lastChat_ = 0, lastDrawMs_ = 0;
     Tab tab_ = Tab::Map;
     bool pinned_ = false;
+    bool wasAboard_ = false;
     bool wasInCombat_ = false;
     uint8_t deathKey_ = 0;   // 6.82: what of the death UI was up last frame (dead / a resurrection offer / the spirit healer's question)
     void deathTab(w3n::GameSession& g, const Input& in);   // 6.82: shows the Combat tab when one of them appears
@@ -388,6 +487,12 @@ private:
     int bagFilter_ = -1;
     std::string bagLabel(const w3n::GameSession& g, int f) const;
     void cycleBagFilter(const w3n::GameSession& g);
+    bool bgBoard_ = false, bgHealing_ = false, bgGroup_ = false;
+    int arenaView_ = 0;              // PvP tab: 0 battlegrounds, 1 our arena teams, 2 a team's roster
+    int arenaSlot_ = 0;              // the team looked at (0 2v2, 1 3v3, 2 5v5)
+    int arenaPick_ = -1;             // the roster member picked
+    int arenaArm_ = -1; uint32_t arenaArmMs_ = 0;
+    uint32_t bgLater_ = 0, bgSeenEnd_ = 0, bgAskedMs_ = 0, bgLeaveArmedMs_ = 0;
     int subBags_ = 0, subSpells_ = 0, subSocial_ = 0, subSettings_ = 0;
     int chatChannel_ = 0, chatScroll_ = 0;
     bool phrases_ = false;
@@ -433,7 +538,7 @@ private:
     } drag_;
     std::vector<Button> pickerCells_;   // the crossbar picker's cells (arg = slot)
     // windows of stage 6
-    int bankSel_ = -1, bankMode_ = 0;
+    int bankSel_ = -1, bankMode_ = 0, bankBag_ = 0;   // bankBag_: the bank bag looked into (0: the 28 slots)
     int taxiSel_ = -1;
     int mailSel_ = -1, mailView_ = 0;  // 0 list, 1 one letter, 2 compose
     std::string mailTo_, mailSubject_, mailBody_;

@@ -4,6 +4,7 @@
 // WorldPackets::Combat (AttackStart/AttackStop/MeleeAttackingStateUpdate), Player::SendLogXPGain,
 // Channel::MakeNotifyPacket. (Loot moved to game_items.cpp in stage 5.10.)
 #include "game.hpp"
+#include "invisible_displays.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -159,6 +160,8 @@ uint32_t GameSession::chatLanguage() const {
     switch (race) {
         case 1: case 3: case 4: case 7: return LANG_COMMON;   // human, dwarf, night elf, gnome
         case 2: case 5: case 6: case 8: return LANG_ORCISH;   // orc, undead, tauren, troll
+        case 10: return wotlk_ ? LANG_ORCISH : LANG_UNIVERSAL;   // blood elf (Turtle's High Elf keeps the old answer)
+        case 11: return wotlk_ ? LANG_COMMON : LANG_UNIVERSAL;   // draenei
         default: return LANG_UNIVERSAL;
     }
 }
@@ -199,7 +202,8 @@ void GameSession::updateDefaultChannels(uint32_t zoneId, const std::string& zone
     const bool city = zoneId == 1519 || zoneId == 1537 || zoneId == 1657 || zoneId == 1637 || zoneId == 1638 || zoneId == 1497;
     std::vector<std::string> want;
     want.push_back("General - " + zoneName);
-    if (city) want.push_back("Trade - " + zoneName);
+    if (city || (wotlk_ && (zoneId == 3487 || zoneId == 3557 || zoneId == 3703 || zoneId == 4395)))   // Silvermoon, Exodar, Shattrath, Dalaran
+        want.push_back(wotlk_ ? std::string("Trade - City") : "Trade - " + zoneName);   // the name the 3.3.5a server gives it
     want.push_back("LocalDefense - " + zoneName);
     for (const std::string& old : autoJoined_) leaveChannel(old, nowMs);   // first the old ones: their numbers are free again
     autoJoined_ = want;
@@ -674,6 +678,11 @@ uint32_t GameSession::visibleItem(const WorldObject& o, int slot) const {
     return o.field((uint16_t)(UF::PLAYER_VISIBLE_ITEM_1_0 + UF::PLAYER_VISIBLE_ITEM_STRIDE * slot));
 }
 
+bool GameSession::hiddenUnit(const WorldObject& o) const {
+    if (!wotlk_ || o.self || !o.isUnitLike()) return false;
+    return invisibleDisplay(o.displayId()) || (o.field(UF::UNIT_FLAGS) & 0x02000000u) != 0;   // NOT_SELECTABLE
+}
+
 bool GameSession::enemyLike(const WorldObject& o) const {
     // stage 5.12: whatever we may attack (hostile and attackable neutral creatures, flagged enemy players); without
     // factions.txt the guess of stage 5.11 (a creature without NPC functions)
@@ -685,7 +694,7 @@ uint64_t GameSession::softEnemy(const float pos[3], float yaw, float range, floa
     uint64_t best = 0;
     float bestKey = 1e9f;
     for (auto& [g, o] : objects.all()) {
-        if (o.self || !enemyLike(o)) continue;
+        if (o.self || !enemyLike(o) || hiddenUnit(o)) continue;
         float p[3];
         o.positionAt(nowMs, p);
         float dx = p[0] - pos[0], dy = p[1] - pos[1], dz = p[2] - pos[2];
@@ -705,7 +714,7 @@ uint64_t GameSession::softInteract(const float pos[3], float yaw, uint32_t nowMs
     float bestKey = 1e9f;
     const char* bestVerb = "";
     for (auto& [g, o] : objects.all()) {
-        if (o.self || !o.hasPos || (o.type != ObjType::Unit && o.type != ObjType::GameObject)) continue;
+        if (o.self || !o.hasPos || (o.type != ObjType::Unit && o.type != ObjType::GameObject) || hiddenUnit(o)) continue;
         const char* v = useVerb(o);
         if (!v) continue;
         const bool bobber = o.type == ObjType::GameObject && o.field(UF::GAMEOBJECT_TYPE_ID) == 17;   // ours (useVerb)
@@ -972,11 +981,13 @@ bool GameSession::handleSocial(uint16_t op, const Bytes& data, uint32_t nowMs) {
                       (listed < online ? ", " + std::to_string(listed) + " shown" : std::string()) + ".", nowMs);
             for (uint32_t i = 0; i < listed; ++i) {
                 std::string nm = r.cstr(), gd = r.cstr();
-                uint32_t lvl = r.u32(), cls = r.u32(), race = r.u32(), zone = r.u32();
+                uint32_t lvl = r.u32(), cls = r.u32(), race = r.u32();
+                if (wotlk_) r.u8();   // gender
+                uint32_t zone = r.u32();
                 if (r.bad) break;
                 std::string z = areaName ? areaName(zone) : std::string();
                 addSystem("[" + nm + "]" + (gd.empty() ? std::string() : " <" + gd + ">") + " - Level " + std::to_string(lvl) + " " +
-                          raceName((uint8_t)race) + " " + className((uint8_t)cls) + (z.empty() ? std::string() : " - " + z), nowMs);
+                          (wotlk_ && race == 10 ? "Blood Elf" : raceName((uint8_t)race)) + std::string(" ") + className((uint8_t)cls) + (z.empty() ? std::string() : " - " + z), nowMs);
             }
             return true;
         }
@@ -1058,6 +1069,7 @@ bool GameSession::handleSocial(uint16_t op, const Bytes& data, uint32_t nowMs) {
                 r.u32();            // attackerState
                 h.spell = r.u32();  // meleeSpellId (0 = a plain swing)
             }
+            if (h.damage > 0) meterSwing(h.attacker, h.victim, h.spell, (uint32_t)h.damage, nowMs);
             if (WorldObject* o = objects.find(h.attacker)) {
                 o->swingMs = nowMs ? nowMs : 1;
                 o->meleeVictim = h.victim;

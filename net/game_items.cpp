@@ -136,10 +136,35 @@ std::vector<std::string> itemTooltip(const ItemInfo& i, const InvItem* it, const
         out.push_back(b);
     }
     // 7.16: applied enchantments and their time left (a lure on the fishing pole, an oil on a weapon)
+    // 3.3.5a: what a gem gives; an item's sockets (enchantment slots 2..4), their bonus (5) and an added socket (6)
+    if (i.gem()) {
+        const std::string what = spells.gemText(i.gemProps);
+        if (!what.empty()) out.push_back("Gem: " + what);
+    }
+    const bool sockets = i.socketed() || (it && i.equippable() && (it->enchant[2].id || it->enchant[6].id));
+    if (sockets) {
+        bool added = it && it->enchant[6].id;
+        for (int k = 0; k < 3; ++k) {
+            uint8_t color = i.socketColor[k];
+            const uint32_t in = it ? it->enchant[2 + k].id : 0;
+            if (!color) {
+                if (!added) continue;
+                added = false;   // the added socket is the first one past the item's own
+                color = 0xFF;
+            }
+            const char* name = color == 1 ? "Meta" : color == 2 ? "Red" : color == 4 ? "Yellow" : color == 8 ? "Blue" : "Prismatic";
+            const std::string gem = in ? spells.enchantName(in) : std::string();
+            out.push_back(std::string(name) + " socket: " + (in ? (gem.empty() ? "filled" : gem) : "empty"));
+        }
+        if (i.socketBonus) {
+            const std::string nm = spells.enchantName(i.socketBonus);
+            if (!nm.empty()) out.push_back("Socket bonus: " + nm + (it && it->enchant[5].id ? " (active)" : ""));
+        }
+    }
     if (it)
         for (int k = 0; k < (int)UF::ITEM_FIELD_ENCHANTMENT_COUNT; ++k) {
             const ItemEnchantView& e = it->enchant[k];
-            if (!e.id) continue;
+            if (!e.id || (sockets && k >= 2)) continue;
             std::string nm = spells.enchantName(e.id);
             if (nm.empty()) nm = "Enchant " + std::to_string(e.id);
             std::string line = "Enchant: " + nm;
@@ -624,8 +649,12 @@ void GameSession::closeLoot(uint32_t nowMs) {
 void GameSession::takeAllLoot(uint32_t nowMs) {
     if (!lootWindow.open) return;
     takeLootMoney(nowMs);
-    for (size_t i = 0; i < lootWindow.items.size(); ++i) takeLoot(i, nowMs);
-    closeLoot(nowMs);
+    bool toHandOut = false;
+    for (size_t i = 0; i < lootWindow.items.size(); ++i) {
+        if (lootWindow.items[i].master) toHandOut = true;
+        else takeLoot(i, nowMs);
+    }
+    if (!toHandOut) closeLoot(nowMs);
 }
 
 // ------------------------------------------------------------------ server packets
@@ -806,7 +835,10 @@ bool GameSession::handleItems(uint16_t op, const Bytes& data, uint32_t nowMs) {
                 r.u32();   // unknown
                 r.u32();   // random property
                 uint8_t slotType = r.u8();
-                if (!r.bad && slotType == 0) lastLoot.push_back(s);   // 0 = allowed to loot
+                // 0 = allowed to loot. 3.3.5a also: 4 = ours alone (a solo kill, a skinned or fished item), 2 = for the
+                // master looter to hand out
+                s.master = wotlk_ && slotType == 2;
+                if (!r.bad && (slotType == 0 || s.master || (wotlk_ && slotType == 4))) lastLoot.push_back(s);
             }
             if (r.bad) return true;
             lootGuid_ = g;

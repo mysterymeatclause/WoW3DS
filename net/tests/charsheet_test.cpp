@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstring>
 
+#define private public   // the 3.3.5a part sets the session's version flag
+
 #include "charsheet.hpp"
 #include "game.hpp"
 
@@ -35,13 +37,14 @@ int main() {
     s.objects.setSelf(me);
     WorldObject* p = s.objects.find(me);
     setF(p, UF::UNIT_LEVEL, 30);
-    setF(p, SF::STAT0 + 0, 120); setF(p, SF::STAT0 + 2, 150);
-    setF(p, SF::POSSTAT0 + 0, 20); setF(p, SF::NEGSTAT0 + 2, (uint32_t)-5);
-    setF(p, SF::RESISTANCE0, 1850); setF(p, SF::RESISTANCE0 + 2, 15);
-    setF(p, SF::MINDAMAGE, asBits(34.4f)); setF(p, SF::MAXDAMAGE, asBits(61.6f));
-    setF(p, SF::ATTACK_POWER, 300); setF(p, SF::ATTACK_POWER_MODS, 40u | (10u << 16));   // +40 -10
-    setF(p, SF::CRIT, asBits(5.25f)); setF(p, SF::DODGE, asBits(4.5f)); setF(p, SF::BLOCK, asBits(12.0f));
-    setF(p, SF::MOD_DAMAGE_DONE_POS + 3, 45);
+    const SheetFields& C = sheetFields(false);
+    setF(p, C.stat0 + 0, 120); setF(p, C.stat0 + 2, 150);
+    setF(p, C.posStat0 + 0, 20); setF(p, C.negStat0 + 2, (uint32_t)-5);
+    setF(p, C.resistance0, 1850); setF(p, C.resistance0 + 2, 15);
+    setF(p, C.minDamage, asBits(34.4f)); setF(p, C.maxDamage, asBits(61.6f));
+    setF(p, C.attackPower, 300); setF(p, C.attackPowerMods, 40u | (10u << 16));   // +40 -10
+    setF(p, C.crit, asBits(5.25f)); setF(p, C.dodge, asBits(4.5f)); setF(p, C.block, asBits(12.0f));
+    setF(p, C.modDamageDonePos + 3, 45);
     // gear: entry, slot, item level
     struct G { uint32_t entry; int slot; uint32_t ilvl, invType; };
     const G gear[] = {{1001, 0, 30, 1}, {1002, 4, 32, 5}, {1003, 3, 99, 4},   // head, chest, shirt (not counted)
@@ -71,6 +74,31 @@ int main() {
     CHECK(c.itemsWorn == 4 && c.itemsKnown == 4, "items worn %d known %d", c.itemsWorn, c.itemsKnown);
     CHECK(c.itemLevel == 9, "average item level (%d)", c.itemLevel);
     CHECK(c.durabilityPct == 50, "durability %u", c.durabilityPct);
+    // 3.3.5a: the same window reads other fields. A level 1 hunter as AzerothCore sends him, with the appearance bytes at
+    // 153 / 154 - which the 1.12 numbers showed as intellect and spirit.
+    UF::select(true);
+    s.wotlk_ = true;
+    p->fields.assign(UF::PLAYER_END, 0);
+    setF(p, UF::UNIT_LEVEL, 1);
+    setF(p, UF::PLAYER_BYTES, 0x01060102u); setF(p, UF::PLAYER_BYTES_2, 0x02000005u);
+    const uint32_t stats[5] = {21, 23, 22, 20, 21};
+    for (int i = 0; i < 5; ++i) setF(p, (uint16_t)(84 + i), stats[i]);      // UNIT_FIELD_STAT0
+    setF(p, 89 + 1, 3); setF(p, 94 + 2, (uint32_t)-4);                      // POSSTAT / NEGSTAT
+    setF(p, 99, 42); setF(p, 99 + 2, 10);                                   // armor, fire
+    setF(p, 70, asBits(4.4f)); setF(p, 71, asBits(6.6f));                   // main hand damage
+    setF(p, 123, 25); setF(p, 124, 40u | (0xFFF6u << 16)); setF(p, 125, asBits(0.1f));   // +40 -10, +10%
+    setF(p, 126, 30); setF(p, 129, asBits(7.0f)); setF(p, 130, asBits(9.0f));
+    setF(p, 1025, asBits(3.5f)); setF(p, 1029, asBits(5.0f)); setF(p, 1030, asBits(6.0f));
+    setF(p, 1171 + 4, 12);
+    const CharSheet w = buildCharSheet(s);
+    CHECK(w.stat[0] == 21 && w.stat[1] == 23 && w.stat[2] == 22 && w.stat[3] == 20 && w.stat[4] == 21, "3.3.5a stats %d %d %d %d %d",
+          w.stat[0], w.stat[1], w.stat[2], w.stat[3], w.stat[4]);
+    CHECK(w.statBonus[1] == 3 && w.statBonus[2] == -4, "3.3.5a bonuses");
+    CHECK(w.armor == 42 && w.resist[1] == 10, "3.3.5a armor %d fire %d", w.armor, w.resist[1]);
+    CHECK(w.dmgMin == 4 && w.dmgMax == 7 && w.rangedMin == 7 && w.rangedMax == 9, "3.3.5a damage");
+    CHECK(w.attackPower == 61 && w.rangedAttackPower == 30, "3.3.5a attack power %d / %d", w.attackPower, w.rangedAttackPower);
+    CHECK(w.dodge > 3.4f && w.crit == 5.0f && w.rangedCrit == 6.0f && w.spellPower == 12, "3.3.5a percentages and spell power");
+    UF::select(false);
     std::printf("CHARSHEET: %d checks, %d failed -> %s\n", g_ok + g_fail, g_fail, g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;
 }

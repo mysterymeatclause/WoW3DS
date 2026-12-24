@@ -3,7 +3,7 @@
 // character and (stage 5) walks, tracks world objects and records packets.
 //
 //   w3dlogin <server[:3724]> <account> [password] [--realm N] [--char N] [--stay SEC]
-//            [--protocol 3|8] [--turtle] [--ping SEC] [--walk] [--log FILE] [--objects N] [--out FILE]
+//            [--protocol 3|8] [--turtle] [--wotlk] [--ping SEC] [--walk] [--log FILE] [--objects N] [--out FILE]
 //   w3dlogin --replay FILE [--objects N]     parse a recorded session offline
 //   --walk     walk a closed ~10 yd route at server speed (watch it from a second client)
 //   --fight N  target the nearest living unit whose name contains N, walk up to it, auto-attack until it
@@ -687,6 +687,10 @@ static uint32_t partyStep(GameSession& g, uint32_t ms) {
         for (const PartyMember& m : g.party.members) if (m.name == n) return &m;
         return nullptr;
     };
+    if (!g.lootRolls.empty()) {   // (3.3.5a's script sends one: Need)
+        say("ROLL offered: item %u, choices %u\n", g.lootRolls[0].itemId, (unsigned)g.lootRolls[0].voteMask);
+        g.rollLoot(0, kRollNeed, ms);
+    }
     switch (step) {
         case 0:
             if (g.groupInviteFrom.empty()) return 0;
@@ -849,7 +853,7 @@ int main(int argc, char** argv) {
     }
     if (argc < 3) {
         sayLine("usage: w3dlogin <server[:port]> <account> [password] [--realm N] [--char N] [--stay SEC]\n"
-                  "                [--protocol 3|8] [--turtle] [--ping SEC] [--walk] [--fight NAME] [--say TEXT]... [--cast ID]... [--spells FILE] [--log FILE]\n"
+                  "                [--protocol 3|8] [--turtle] [--wotlk] [--ping SEC] [--walk] [--fight NAME] [--say TEXT]... [--cast ID]... [--spells FILE] [--log FILE]\n"
                   "                [--factions FILE] [--life] [--trade] [--party] [--survey]\n"
                   "                [--objects N] [--out FILE]\n"
                   "       w3dlogin --replay FILE [--objects N] [--out FILE]");
@@ -857,12 +861,13 @@ int main(int argc, char** argv) {
     }
     std::string server = argv[1], account = argv[2], password, logPath, outPath;
     int realmIdx = -1, charIdx = -1, stay = 20, pingSec = 30, maxList = 12;
-    bool walk = false, fight = false, autoLoot = true, lifeTest = false, tradeTest = false, partyTest = false, survey = false;
+    bool walk = false, fight = false, autoLoot = true, playTest = false, questRun = false, bagRun = false, shopRun = false, cityRun = false, lifeTest = false, tradeTest = false, partyTest = false, survey = false;
     bool surveyed = false;
     std::string factionsFile;         // --factions FILE (factions.txt of w3dconv)
     std::vector<std::string> sayLines;
     std::vector<uint32_t> castList;   // --cast ID (repeatable): one cast per second once the previous one ended
     std::string spellsFile;           // --spells FILE (spells.txt of w3dconv)
+    std::string talentsFile, taxiFile, areasFile, shipsFile;
     std::string createSpec, deleteName;   // --create / --delete (stage 5.29)
     bool relog = false;
     std::string fightName;
@@ -876,8 +881,14 @@ int main(int argc, char** argv) {
         else if (a == "--ping") pingSec = atoi(next().c_str());
         else if (a == "--protocol") ver.authProtocol = (uint8_t)atoi(next().c_str());
         else if (a == "--turtle") { const uint8_t pr = ver.authProtocol; ver = ClientVersion::turtle(); ver.authProtocol = pr; }   // 6.58
+        else if (a == "--wotlk") ver = ClientVersion::wotlk();
         else if (a == "--walk") walk = true;
         else if (a == "--fight") { fight = true; fightName = next(); }
+        else if (a == "--play") playTest = true;
+        else if (a == "--questrun") questRun = true;
+        else if (a == "--bagrun") bagRun = true;
+        else if (a == "--shoprun") shopRun = true;
+        else if (a == "--cityrun") cityRun = true;   // bank, mailbox, auction house
         else if (a == "--life") { lifeTest = true; autoLoot = false; }
         else if (a == "--trade") { tradeTest = true; autoLoot = false; }
         else if (a == "--party") partyTest = true;
@@ -886,6 +897,10 @@ int main(int argc, char** argv) {
         else if (a == "--say") sayLines.push_back(next());
         else if (a == "--cast") castList.push_back((uint32_t)std::strtoul(next().c_str(), nullptr, 10));
         else if (a == "--spells") spellsFile = next();
+        else if (a == "--areas") areasFile = next();    // areatriggers.txt: with --cityrun, a portal and then a ship
+        else if (a == "--ships") shipsFile = next();    // transports.txt
+        else if (a == "--taxi") taxiFile = next();   // taxi.txt: with --cityrun, takes a flight
+        else if (a == "--talents") talentsFile = next();   // talents.txt: with --play, learns the next rank of talent 124
         else if (a == "--log") logPath = next();
         else if (a == "--objects") maxList = atoi(next().c_str());
         else if (a == "--out") outPath = next();
@@ -924,6 +939,7 @@ int main(int argc, char** argv) {
     // ---- world
     WorldClient world;
     world.pingIntervalMs = (uint32_t)pingSec * 1000;
+    world.realmId = realm.id;
     say("connecting to realm '%s' at %s ...\n", realm.name.c_str(), realm.address.c_str());
     if (!world.start(realm.address, auth.account(), auth.sessionKey(), ver)) {
         say("FAILED: %s\n", world.error().c_str());
@@ -972,7 +988,7 @@ int main(int argc, char** argv) {
         int res = -1;
         waitUntil([&] { return (res = world.takeCreateResult()) >= 0 || world.state() == WorldClient::State::Failed; },
                   [&] { world.update(); });
-        say("create %s: %s (0x%02X)\n", ci.name.c_str(), charCreateResultText((uint8_t)res), res);
+        say("create %s: %s (0x%02X)\n", ci.name.c_str(), charCreateResultText((uint8_t)res, ver.isWotlk()), res);
         waitList();
         listChars();
     }
@@ -983,7 +999,7 @@ int main(int argc, char** argv) {
         int res = -1;
         waitUntil([&] { return (res = world.takeDeleteResult()) >= 0 || world.state() == WorldClient::State::Failed; },
                   [&] { world.update(); });
-        say("delete %s: %s (0x%02X)\n", deleteName.c_str(), charDeleteResultText((uint8_t)res), res);
+        say("delete %s: %s (0x%02X)\n", deleteName.c_str(), charDeleteResultText((uint8_t)res, ver.isWotlk()), res);
         waitList();
         listChars();
     }
@@ -1033,9 +1049,10 @@ int main(int argc, char** argv) {
     uint64_t segStart = nowMs();
     // --fight / --say state
     const uint64_t inWorldAt = nowMs();
-    bool said = false, looted = false, fightDone = false;
+    bool looted = false, fightDone = false; size_t said = 0;
     size_t castNext = 0;
     uint32_t castAt = 2000;
+    if (!talentsFile.empty() && !game.talents.load(talentsFile.c_str())) say("talents: cannot load\n");
     if (!spellsFile.empty()) {
         bool loaded = game.spellNames.load(spellsFile.c_str());
         say("spell names: %s (%zu)\n", loaded ? "loaded" : "NOT FOUND", game.spellNames.size());
@@ -1087,6 +1104,262 @@ int main(int argc, char** argv) {
                 float a = face + std::atan2(sx, fx);
                 pos[0] += std::cos(a) * speed * dt;
                 pos[1] += std::sin(a) * speed * dt;
+            }
+        }
+        if (questRun && now - inWorldAt > 1500) {   // 3.3.5a: take a quest, see its progress, turn it in
+            static int step = 0;
+            static uint64_t npc = 0;
+            static std::string lastProgress;
+            if (!npc)
+                for (auto& [g, o] : game.objects.all())
+                    if (o.type == ObjType::Unit && (o.field(UF::UNIT_NPC_FLAGS) & 2)) npc = g;
+            const std::vector<QuestLogEntry> log = game.questLog();
+            std::string progress;
+            if (!log.empty())
+                for (const std::string& l : game.questProgress(log[0])) progress += "[" + l + "]";
+            if (progress != lastProgress) { say("QUEST: log %zu '%s' %s\n", log.size(), log.empty() ? "" : game.questTitle(log[0].id).c_str(), progress.c_str()); lastProgress = progress; }
+            const QuestDialog& d = game.questDialog;
+            if (step == 0 && npc && game.questGiverStatus(npc) == QuestMark::Available) {
+                say("QUEST: mark %s verb %s\n", questMarkGlyph(QuestMark::Available), game.useVerb(*game.objects.find(npc)));
+                game.talkTo(npc, rel());
+                step = 1;
+            } else if (step == 1 && game.gossip.open && !game.gossip.quests.empty()) {
+                say("QUEST: gossip %zu option(s) '%s', quest '%s' mark %u\n", game.gossip.options.size(),
+                    game.gossip.options.empty() ? "" : game.gossip.options[0].text.c_str(), game.gossip.quests[0].title.c_str(), game.gossip.quests[0].icon);
+                game.selectGossipQuest(0, rel());
+                step = 2;
+            } else if (step == 2 && d.kind == QuestDialog::Kind::Details) {
+                say("QUEST: details '%s' / %s / choices %zu rewards %zu money %u\n", d.title.c_str(), d.objectives.c_str(), d.choices.size(), d.rewards.size(), d.money);
+                game.acceptQuest(rel());
+                step = 3;
+            } else if (step == 3 && !log.empty() && log[0].complete && game.questGiverStatus(npc) == QuestMark::Reward2) {
+                game.questHello(npc, rel());
+                step = 4;
+            } else if (step == 4 && d.kind == QuestDialog::Kind::List && !d.list.empty()) {
+                say("QUEST: list '%s' '%s'\n", d.text.c_str(), d.list[0].title.c_str());
+                game.chooseQuest(npc, d.list[0], rel());
+                step = 5;
+            } else if (step == 5 && d.kind == QuestDialog::Kind::RequestItems) {
+                say("QUEST: wants %zu item(s), completable %d\n", d.required.size(), (int)d.completable);
+                game.continueQuest(rel());
+                step = 6;
+            } else if (step == 6 && d.kind == QuestDialog::Kind::OfferReward) {
+                say("QUEST: reward '%s' choices %zu money %u\n", d.text.c_str(), d.choices.size(), d.money);
+                game.completeQuest(1, rel());
+                step = 7;
+            } else if (step == 7 && log.empty() && game.questsCompleted) {
+                say("QUEST: done, %u accepted %u completed\n", game.questsAccepted, game.questsCompleted);
+                step = 8;
+            }
+        }
+        if (bagRun && now - inWorldAt > 2000) {   // 3.3.5a: bags and worn gear
+            static int step = 0;
+            static uint32_t at = 0;
+            auto find = [&](uint32_t entry, InvItem* out) {
+                for (const InvItem& it : game.inventory())
+                    if (it.entry == entry) { *out = it; return true; }
+                return false;
+            };
+            auto where = [&](uint32_t entry) {
+                InvItem it;
+                return find(entry, &it) ? std::to_string(it.bag) + ":" + std::to_string(it.slot) + " x" + std::to_string(it.count) : std::string("gone");
+            };
+            InvItem it;
+            if (step == 0 && game.itemInfo(25) && game.itemInfo(117) && game.itemInfo(4496) && game.itemInfo(2589)) {
+                for (const InvItem& i : game.inventory())
+                    say("BAGS: %u:%u %s x%u\n", i.bag, i.slot, game.itemName(i.entry).c_str(), i.count);
+                say("BAGS: free %u money %u\n", game.freeBagSlots(), game.money());
+                const ItemInfo* s = game.itemInfo(25);
+                say("BAGS: sword dmg %.0f-%.0f speed %u type %u display %u dur %u\n", s->dmgMin, s->dmgMax, s->delayMs, s->inventoryType, s->displayId, s->maxDurability);
+                if (find(25, &it)) game.equipItem(it, rel());
+                step = 1; at = now;
+            } else if (step == 1 && now - at > 500) {
+                const WorldObject* me = game.selfObject();
+                say("BAGS: sword now %s, worn %u\n", where(25).c_str(),
+                    me->field((uint16_t)(UF::PLAYER_VISIBLE_ITEM_1_0 + 15 * UF::PLAYER_VISIBLE_ITEM_STRIDE)));
+                if (find(25, &it)) game.unequipItem(it, rel());
+                step = 2; at = now;
+            } else if (step == 2 && now - at > 500) {
+                say("BAGS: sword now %s\n", where(25).c_str());
+                if (find(117, &it)) game.useItem(it, rel());
+                step = 3; at = now;
+            } else if (step == 3 && now - at > 500) {
+                say("BAGS: jerky now %s\n", where(117).c_str());
+                if (find(25, &it)) game.moveItemToBag(it, 19, rel());
+                step = 4; at = now;
+            } else if (step == 4 && now - at > 500) {
+                say("BAGS: sword now %s\n", where(25).c_str());
+                if (find(2589, &it)) game.destroyItem(it, rel());
+                step = 5; at = now;
+            } else if (step == 5 && now - at > 500) {
+                say("BAGS: cloth now %s\n", where(2589).c_str());
+                if (find(25, &it)) game.equipItem(it, rel());   // refused this time
+                step = 6; at = now;
+            } else if (step == 6 && now - at > 500) {   // a trade with the other player
+                for (auto& [g, o] : game.objects.all())
+                    if (o.type == ObjType::Player && !o.self) { game.proposeTrade(g, rel()); break; }
+                step = 7; at = now;
+            } else if (step == 7 && game.trade.open()) {
+                if (find(117, &it)) game.offerTradeItem(0, it, rel());
+                game.offerTradeGold(100, rel());
+                step = 8; at = now;
+            } else if (step == 8 && game.trade.theirs.gold) {
+                const TradeSlotView& v = game.trade.theirs.slots[0];
+                say("BAGS: they offer %u copper, %s x%u\n", game.trade.theirs.gold, game.itemName(v.entry).c_str(), v.count);
+                game.acceptTrade(rel());
+                step = 9; at = now;
+            } else if (step == 9 && game.tradesDone) {
+                say("BAGS: traded\n");
+                step = 10;
+            }
+        }
+        if (cityRun && now - inWorldAt > 2000) {   // 3.3.5a: bank, mailbox, auction house
+            static int step = 0;
+            static uint32_t at = 0;
+            static float pos[3] = {0, 0, 0}, startX = 0;
+            if (step == 0) startX = game.mover.info().x;
+            uint64_t npc = 0;
+            for (auto& [g, o] : game.objects.all())
+                if (o.type == ObjType::Unit && o.entry() == 71) npc = g;
+            InvItem jerky;
+            bool have = false;
+            for (const InvItem& it : game.inventory())
+                if (it.entry == 117) { jerky = it; have = true; }
+            if (step == 0 && npc && have && game.itemInfo(117) && game.itemInfo(2589)) {
+                game.openBank(npc, rel()); step = 1; at = now;
+            } else if (step == 1 && game.bank.open) {
+                game.depositItem(jerky, rel()); step = 2; at = now;
+            } else if (step == 2 && now - at > 500) {
+                for (const InvItem& it : game.bankItems()) say("CITY: banked %s slot %u x%u\n", game.itemName(it.entry).c_str(), it.slot, it.count);
+                for (const InvItem& it : game.bankItems()) game.withdrawItem(it, rel());
+                game.buyBankSlot(rel());
+                step = 3; at = now;
+            } else if (step == 3 && now - at > 500) {
+                say("CITY: bank now %zu, bag slots %d/%d\n", game.bankItems().size(), game.bankBagSlots(), game.bankBagMax());
+                game.closeBank();
+                game.openMailbox(0xF110000000000001ull, rel());
+                step = 4; at = now;
+            } else if (step == 4 && game.mail.listed && now - at > 700) {
+                for (const MailEntry& m : game.mail.mails) {
+                    const std::string* body = m.textId ? game.mailText(m.textId, m.id, rel()) : nullptr;
+                    say("CITY: mail %u '%s' money %u item %u x%u body '%s'\n", m.id, game.mailSubject(m).c_str(), m.money, m.item, m.itemCount,
+                        body ? body->c_str() : "");
+                }
+                game.takeMailItem(11, rel());
+                game.takeMailMoney(11, rel());
+                game.deleteMail(12, rel());
+                game.sendMail("Buddy", "Hi", "Body", jerky.guid, 5, rel());
+                step = 5; at = now;
+            } else if (step == 5 && now - at > 700) {
+                say("CITY: after %zu mail(s), money %u item %u x%u, sent %u\n", game.mail.mails.size(), game.mail.mails.empty() ? 0 : game.mail.mails[0].money,
+                    game.mail.mails.empty() ? 0 : game.mail.mails[0].item, game.mail.mails.empty() ? 0 : game.mail.mails[0].itemCount, (unsigned)game.mailsSent);
+                game.closeMail();
+                game.openAuction(npc, rel());
+                step = 6; at = now;
+            } else if (step == 6 && game.auction.open) {
+                game.searchAuctions("Fake", 0, rel()); step = 7; at = now;
+            } else if (step == 7 && now - at > 500) {
+                for (const AuctionItem& a : game.auction.results) {
+                    say("CITY: auction %u item %u x%u ench %u start %u next %u buyout %u total %u\n", a.id, a.item, a.count, a.enchant, a.startBid,
+                        a.nextBid(), a.buyout, game.auction.total);
+                    game.bidAuction(a, 90, rel());
+                }
+                game.sellAuction(jerky, 10, 20, 120, rel());
+                game.listOwnAuctions(rel());
+                step = 8; at = now;
+            } else if (step == 8 && now - at > 500) {
+                say("CITY: own %zu\n", game.auction.owned.size());
+                game.cancelAuction(5, rel());
+                step = 9; at = now;
+            } else if (step == 9 && now - at > 500) {
+                say("CITY: done, own %zu\n", game.auction.owned.size());
+                game.closeAuction();
+                if (!taxiFile.empty() && game.taxiTable.load(taxiFile.c_str())) game.openTaxi(npc, rel());
+                step = 10;
+            } else if (step == 10 && game.taxi.open) {
+                say("CITY: taxi at %u, knows 300 %d, cost %u\n", game.taxi.current, game.taxi.known(300), game.taxiCost(300));
+                game.flyTo(300, rel());
+                step = 11;
+            } else if (step == 11 || step == 12) {   // as the app's loop: follow the server's spline, then say it is done
+                float p[3], o = 0;
+                bool mounted = false;
+                if (game.selfServerMove(rel(), p, &o, &mounted)) {
+                    if (step == 11 && mounted) { say("CITY: flying, mount %u\n", game.selfObject()->field(UF::UNIT_MOUNTDISPLAYID)); step = 12; }
+                    pos[0] = p[0]; pos[1] = p[1]; pos[2] = p[2];
+                } else if (step == 12) {
+                    game.endSelfServerMove(pos, o, rel());
+                    say("CITY: landed %.0f yd east\n", game.mover.info().x - startX);
+                    step = 13;
+                    at = now;
+                }
+            } else if (step == 13 && now - at > 500 && !areasFile.empty() && game.areaTriggers.load(areasFile.c_str())) {
+                game.objects.transports.load(shipsFile);
+                const float here[3] = {game.mover.info().x, game.mover.info().y, game.mover.info().z};
+                const float before[3] = {here[0] - 50, here[1], here[2]};
+                game.checkAreaTriggers(before, rel());   // the first look only notes where we stand
+                game.checkAreaTriggers(here, rel());
+                step = 14;
+            } else if (step == 14) {   // through the portal: the ship lies in harbour here
+                const uint64_t ship = 0x1FC0000000000001ull;
+                const WorldObject* o = game.objects.find(ship);
+                if (o && game.objects.goInfo(o->entry())) {
+                    game.objects.tickTransports(rel());
+                    say("CITY: ship at %.0f yd east, portals %u\n", o->mv.x - startX, (unsigned)game.stats.newWorlds);
+                    game.mover.setTransport(ship, 1, 2, 3, 0, rel());
+                    step = 15;
+                }
+            } else if (step == 15) {
+                GameSession::TransportSpawn t;
+                if (game.takeTransportSpawn(&t)) {
+                    say("CITY: aboard on map %u, ship %u at %.0f %.0f %.0f, still known %d\n", (unsigned)game.mapId(), t.entry, t.lx, t.ly, t.lz,
+                        game.objects.hasTransportEntry(t.entry));
+                    step = 16;
+                } else {
+                    const MovementInfo& m = game.mover.info();
+                    game.mover.update(0, m.x, m.y, m.z, m.o, rel());
+                }
+            }
+        }
+        if (shopRun && now - inWorldAt > 2000) {   // 3.3.5a: a merchant who also trains
+            static int step = 0;
+            static uint32_t at = 0;
+            static uint64_t npc = 0;
+            if (!npc)
+                for (auto& [g, o] : game.objects.all())
+                    if (o.type == ObjType::Unit && (o.field(UF::UNIT_NPC_FLAGS) & 4)) npc = g;
+            auto cloth = [&](InvItem* out) {
+                for (const InvItem& it : game.inventory())
+                    if (it.entry == 2589) { *out = it; return true; }
+                return false;
+            };
+            auto next = [&]() { ++step; at = now; };
+            InvItem it;
+            if (now - at > 600) {
+                if (step == 0 && npc) { game.openVendor(npc, rel()); next(); }
+                else if (step == 1 && game.vendor.open) {
+                    for (const VendorItem& v : game.vendor.items)
+                        say("SHOP: %s price %u stock %d x%u\n", game.itemName(v.entry).c_str(), v.price, v.unlimited() ? -1 : (int)v.stock, v.buyCount);
+                    say("SHOP: repairs %d money %u\n", (int)game.vendor.canRepair, game.money());
+                    game.buyItem(0, 2, rel()); next();
+                } else if (step == 2) { say("SHOP: after buying money %u\n", game.money()); game.buyItem(1, 1, rel()); next(); }
+                else if (step == 3) { if (cloth(&it)) game.sellItem(it, rel()); next(); }
+                else if (step == 4) {
+                    const std::vector<BuybackItem> b = game.buybackItems();
+                    say("SHOP: after selling money %u, buyback %zu %s x%u for %u\n", game.money(), b.size(),
+                        b.empty() ? "" : game.itemName(b[0].entry).c_str(), b.empty() ? 0 : b[0].count, b.empty() ? 0 : b[0].price);
+                    if (!b.empty()) game.buybackItem(b[0], rel());
+                    next();
+                } else if (step == 5) { say("SHOP: cloth back %d, money %u\n", (int)cloth(&it), game.money()); game.repairAll(rel()); next(); }
+                else if (step == 6) { say("SHOP: after repair money %u\n", game.money()); game.openTrainer(npc, rel()); next(); }
+                else if (step == 7 && game.trainer.open) {
+                    for (const TrainerSpell& t : game.trainer.spells) say("SHOP: teaches %u state %u cost %u level %u\n", t.spell, t.state, t.cost, t.reqLevel);
+                    say("SHOP: greeting %s\n", game.trainer.greeting.c_str());
+                    game.trainSpell(0, rel()); next();
+                } else if (step == 8 && game.trainer.open) {
+                    say("SHOP: then state %u money %u knows %d\n", game.trainer.spells.empty() ? 9 : game.trainer.spells[0].state, game.money(),
+                        (int)(std::count_if(game.spells.begin(), game.spells.end(), [](const auto& s) { return (s & 0xFFFFFF) == 143; }) > 0));
+                    next();
+                }
             }
         }
         if (fight && !fightDone && now - inWorldAt > 1000) {
@@ -1143,11 +1416,39 @@ int main(int argc, char** argv) {
         if (tradeTest && now - inWorldAt > 800) dir = tradeStep(game, pos, face, dt, rel());
         if (partyTest && now - inWorldAt > 500) partyStep(game, rel());
         if (survey && !surveyed && now - inWorldAt > 6000) { surveyed = true; printSurvey(game, pos, rel()); }
-        if (!sayLines.empty() && !said && now - inWorldAt > 1000) {
-            said = true;
-            for (const std::string& l : sayLines) game.sendTyped(l, rel());
+        if (said < sayLines.size() && now - inWorldAt > 1000 + 300 * said) game.sendTyped(sayLines[said++], rel());   // one by one
+        if (playTest) {   // 3.3.5a: what the server told us, then release the spirit and take the body back when dead
+            static bool shown = false, released = false, reclaimed = false;
+            if (!shown && now - inWorldAt > 2500) {
+                shown = true;
+                say("PLAY: %zu spells, bar0 %u, power %u %u/%u\n", game.spells.size(), game.actionBar[0].action,
+                    game.selfPower().type, game.selfPower().cur, game.selfPower().max);
+                if (const WorldObject* self = game.selfObject()) say("PLAY: stealthed %d\n", (int)self->stealthed());
+                if (const WorldObject* me = game.selfObject())
+                    for (const AuraView& a : game.auras(*me, rel()))
+                        say("PLAY: aura %u x%u cancelable %d left %d\n", a.spell, a.stacks, (int)a.cancelable, (int)(a.leftMs > 0));
+            }
+            if (!talentsFile.empty() && shown) {
+                static int step = 0;
+                const Talent* t = game.talents.find(124);
+                if (t && step == 0) {
+                    step = 1;
+                    say("PLAY: talent points %u rank %d\n", game.talentPoints(), game.talentRank(*t));
+                    game.learnTalent(124, rel());
+                } else if (t && step == 1 && game.talentRank(*t) == 3) {
+                    step = 2;
+                    say("PLAY: talent points %u rank %d\n", game.talentPoints(), game.talentRank(*t));
+                }
+            }
+            if (!released && game.life() == Life::Dead) { released = true; say("PLAY: dead, releasing\n"); game.releaseSpirit(rel()); }
+            if (released && !reclaimed && game.life() == Life::Ghost && game.canReclaim(pos, rel())) {
+                reclaimed = true;
+                say("PLAY: reclaiming\n");
+                game.reclaimCorpse(rel());
+            }
+            if (reclaimed && game.life() == Life::Alive) { static bool told = false; if (!told) say("PLAY: alive again\n"); told = true; }
         }
-        if (castNext < castList.size() && rel() >= castAt && !game.cast.active) {
+        if (castNext < castList.size() && rel() >= castAt && !game.cast.active && now - inWorldAt > 4000 * playTest) {
             game.castSpell(castList[castNext++], rel());
             castAt = rel() + 1000;
         }

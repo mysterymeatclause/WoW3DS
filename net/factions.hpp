@@ -64,7 +64,7 @@ private:
 // faction's base value for our race/class.
 struct ReputationState {
     struct Entry { bool known = false; uint8_t flags = 0; int32_t standing = 0; };
-    std::array<Entry, 64> list{};
+    std::array<Entry, 128> list{};   // (1.12 uses 64, 3.3.5a 128)
     bool initialized = false;                    // SMSG_INITIALIZE_FACTIONS seen
     std::unordered_map<uint32_t, Rank> forced;   // SMSG_SET_FORCED_REACTIONS: faction id -> rank
 };

@@ -91,6 +91,7 @@ uint32_t classColor(uint32_t cls) {
         case 3: return hudRgba(171, 212, 115);
         case 4: return hudRgba(255, 245, 105);
         case 5: return hudRgba(255, 255, 255);
+        case 6: return hudRgba(196, 31, 59);
         case 7: return hudRgba(0, 112, 222);
         case 8: return hudRgba(105, 204, 240);
         case 9: return hudRgba(148, 130, 201);
@@ -104,6 +105,7 @@ uint32_t powerColor(uint8_t type) {
         case 1: return hudRgba(220, 40, 40);
         case 2: return hudRgba(220, 130, 40);
         case 3: return hudRgba(240, 225, 40);
+        case 6: return hudRgba(0, 209, 255);   // runic power
         default: return hudRgba(50, 100, 245);
     }
 }
@@ -115,6 +117,7 @@ const char* className(uint32_t cls) {
         case 3: return tr("Hunter", "Охотник");
         case 4: return tr("Rogue", "Разбойник");
         case 5: return tr("Priest", "Жрец");
+        case 6: return tr("Death Knight", "Рыцарь смерти");
         case 7: return tr("Shaman", "Шаман");
         case 8: return tr("Mage", "Маг");
         case 9: return tr("Warlock", "Чернокнижник");

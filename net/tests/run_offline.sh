@@ -34,9 +34,9 @@ case "$(uname -s)" in
 esac
 
 SRC="$N/client.cpp $N/crypto.cpp $N/socket.cpp $N/inflate.cpp $N/movement.cpp $N/objects.cpp $N/transport.cpp \
-$N/game.cpp $N/game_social.cpp $N/game_spells.cpp $N/game_items.cpp $N/game_life.cpp $N/result_text.cpp \
+$N/game.cpp $N/game_social.cpp $N/game_spells.cpp  $N/game_wotlk.cpp $N/game_items.cpp $N/game_life.cpp $N/result_text.cpp \
 $N/factions.cpp $N/game_factions.cpp $N/game_vendor.cpp $N/game_quests.cpp $N/game_group.cpp $N/game_pet.cpp \
-$N/game_friends.cpp $N/game_services.cpp $N/game_mail.cpp $N/game_auction.cpp $N/game_trade.cpp $N/game_water.cpp \
+$N/game_friends.cpp $N/game_services.cpp $N/game_mail.cpp $N/game_auction.cpp $N/game_trade.cpp $N/game_water.cpp $N/game_vehicle.cpp $N/game_gems.cpp $N/game_features.cpp $N/game_battlegrounds.cpp $N/game_rp.cpp $N/game_raid.cpp $N/game_extras.cpp $N/game_gbank.cpp $N/game_arena.cpp $N/game_calendar.cpp $N/game_style.cpp \
 $N/tables.cpp $N/offline/offline_data.cpp $N/offline/offline_stream.cpp $N/offline/offline_world.cpp $N/offline/offline_bots.cpp \
 $N/offline/offline_nn.cpp $N/offline/offline_save.cpp $N/offline/offline_server.cpp \
 $N/offline/offline_items.cpp $N/offline/offline_commands.cpp $N/offline/party_lang.cpp $N/offline/party_brain.cpp \

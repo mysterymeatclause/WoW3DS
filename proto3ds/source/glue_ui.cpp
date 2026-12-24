@@ -54,12 +54,25 @@ std::string zoneOf(const GlueModel& m, const w3n::Character& c) {
         if (const std::string* z = m.texts->zone(c.zone)) return *z;
     return "";
 }
-const char* lookLabel(int row) {
+// The five appearance rows. The third to fifth are named after the race, as in the game (ChrRaces.dbc's FacialHairCustomization
+// and HairCustomization): a female draenei's last row is her horns, a tauren's hair rows are the horns too.
+const char* lookLabel(int row, int race, int sex) {
     switch (row) {
         case 0: return tr("Skin Color", "Цвет кожи");
         case 1: return tr("Face", "Лицо");
-        case 2: return tr("Hair Style", "Прическа");
-        case 3: return tr("Hair Color", "Цвет волос");
+        case 2: return race == 6 ? tr("Horn Style", "Рога") : tr("Hair Style", "Прическа");
+        case 3: return race == 6 ? tr("Horn Color", "Цвет рогов") : tr("Hair Color", "Цвет волос");
+        default: break;
+    }
+    if (race == 5) return tr("Features", "Черты");
+    if (race == 8) return tr("Tusks", "Бивни");
+    if (!sex) return tr("Facial Hair", "Борода");
+    switch (race) {
+        case 1: case 2: case 3: return tr("Piercings", "Пирсинг");
+        case 4: return tr("Markings", "Узоры");
+        case 6: return tr("Hair", "Волосы");
+        case 7: case 10: return tr("Earrings", "Серьги");
+        case 11: return tr("Horns", "Рога");
         default: return tr("Facial Hair", "Борода");
     }
 }
@@ -80,7 +93,10 @@ uint8_t fit(const std::vector<uint8_t>& v, uint8_t cur) {
 // =================================================================== state
 void GlueUi::defaultFocus(GlueScreen s) {
     switch (s) {
-        case GlueScreen::Login: focus_ = (int)kField << 16 | (int)GlueAction::EditAccount << 8; break;
+        case GlueScreen::Login:
+            focus_ = loginFocus_ ? (int)kButton << 16 | (int)GlueAction::Login << 8 : (int)kField << 16 | (int)GlueAction::EditAccount << 8;
+            loginFocus_ = false;
+            break;
         case GlueScreen::CharCreate: focus_ = (int)kRace << 16 | create.race; break;
         default: focus_ = -1; break;
     }
@@ -204,17 +220,20 @@ GlueAction GlueUi::activate(const Widget& w, const GlueModel& m) {
             if (character == w.arg) return GlueAction::EnterWorld;
             character = w.arg; modelYaw = 0; ++rev_; return GlueAction::None;
         case kTab: infoTab_ = w.arg; infoScroll_ = 0; ++rev_; return GlueAction::None;
+        case kSavedRow:
+            if (saved == w.arg) return GlueAction::SavedUse;   // a second tap on the chosen row
+            saved = w.arg; ++rev_; return GlueAction::None;
         case kScrollUp: listScroll_ = std::max(0, listScroll_ - 1); ++rev_; return GlueAction::None;
         case kScrollDown: ++listScroll_; ++rev_; return GlueAction::None;
         default: break;
     }
     if (w.kind == kButton && w.act == GlueAction::None && w.arg == 1) { randomize(m); return GlueAction::None; }
-    if (w.act == GlueAction::DeleteCharacter && !confirmDelete_) {   // ask first
+    if ((w.act == GlueAction::DeleteCharacter || w.act == GlueAction::SavedDelete) && !confirmDelete_) {   // ask first
         confirmDelete_ = true;
         ++rev_;
         return GlueAction::None;
     }
-    if (w.act == GlueAction::DeleteCharacter) confirmDelete_ = false;
+    if (w.act == GlueAction::DeleteCharacter || w.act == GlueAction::SavedDelete) confirmDelete_ = false;
     if (w.act == GlueAction::Back && w.arg == 7) { confirmDelete_ = false; ++rev_; return GlueAction::None; }   // dialog "Cancel"
     ++rev_;
     return w.act;
@@ -245,7 +264,11 @@ GlueAction GlueUi::update(const GlueModel& m, const GlueInput& in) {
     } else if (!m.wait.empty()) {
         if ((in.down & (kA | kB)) && !m.waitFixed) { ++rev_; return GlueAction::CancelWait; }
     } else if (confirmDelete_) {
-        if (in.down & kA) { confirmDelete_ = false; ++rev_; return GlueAction::DeleteCharacter; }
+        if (in.down & kA) {
+            confirmDelete_ = false;
+            ++rev_;
+            return m.screen == GlueScreen::Saved ? GlueAction::SavedDelete : GlueAction::DeleteCharacter;
+        }
         if (in.down & kB) { confirmDelete_ = false; ++rev_; }
     } else {
         const int nChars = m.chars ? (int)m.chars->size() : 0;
@@ -261,6 +284,18 @@ GlueAction GlueUi::update(const GlueModel& m, const GlueInput& in) {
                         if (w.focusable && focusKey(w) == focus_) return activate(w, m);
                 if (in.down & kStart) return GlueAction::Quit;
                 break;
+            case GlueScreen::Saved: {
+                const int n = m.saved ? (int)m.saved->size() : 0;
+                if (n) {
+                    if (in.down & kUp) { saved = (saved + n - 1) % n; ++rev_; }
+                    if (in.down & kDown) { saved = (saved + 1) % n; ++rev_; }
+                }
+                if ((in.down & kA) && n) { ++rev_; return GlueAction::SavedUse; }
+                if ((in.down & kY) && n) { confirmDelete_ = true; ++rev_; }
+                if (in.down & kX) { ++rev_; return GlueAction::SavedAdd; }
+                if (in.down & kB) { ++rev_; return GlueAction::SavedBack; }
+                break;
+            }
             case GlueScreen::RealmList:
                 if (nRealms) {
                     if (in.down & kUp) { realm = (realm + nRealms - 1) % nRealms; ++rev_; }
@@ -386,13 +421,13 @@ void GlueUi::iconButton(HudList& l, int x, int y, int size, const char* iconName
     if (bevel.ok()) l.image(x, y, size, size, bevel);
     if (selected) {
         Image chk = assets().sprite("cc_checked");
-        if (chk.ok()) l.image(x, y, size, size, chk);
+        if (chk.ok()) l.imageAdd(x, y, size, size, chk);   // a glow on black: added, or it hides the icon
         l.outline(x - 1, y - 1, size + 2, size + 2, kGlueGold);
         l.outline(x - 2, y - 2, size + 4, size + 4, hudRgba(255, 209, 0, 140));
     }
     if (focus) {
         Image hl = assets().sprite("cc_highlight");
-        if (hl.ok()) l.image(x, y, size, size, hl, hudRgba(255, 255, 255, 170));
+        if (hl.ok()) l.imageAdd(x, y, size, size, hl, hudRgba(255, 255, 255, 170));
         l.outline(x - 3, y - 3, size + 6, size + 6, kGlueText);
     }
 }
@@ -405,7 +440,10 @@ void GlueUi::dialogs(HudList& l, int w, int h, const GlueModel& m, bool topScree
     int arg = 0;
     if (!m.message.empty()) { text = m.message; btn = tr("Okay", "Ок"); act = GlueAction::DismissMessage; }
     else if (!m.wait.empty()) { text = m.wait; if (!m.waitFixed) { btn = tr("Cancel", "Отмена"); act = GlueAction::CancelWait; } }
-    else if (confirmDelete_ && m.chars && character < (int)m.chars->size()) {
+    else if (confirmDelete_ && m.screen == GlueScreen::Saved && m.saved && saved < (int)m.saved->size()) {
+        const SavedLogin& s = (*m.saved)[(size_t)saved];
+        text = std::string(tr("Remove this saved login?", "Удалить сохранённый вход?")) + "\n" + s.account + "\n" + s.server;
+    } else if (confirmDelete_ && m.screen != GlueScreen::Saved && m.chars && character < (int)m.chars->size()) {
         const w3n::Character& c = (*m.chars)[(size_t)character];
         text = std::string(tr("Delete ", "Удалить ")) + c.name + "?\n" + charLine(c);
     } else return;
@@ -431,7 +469,7 @@ void GlueUi::dialogs(HudList& l, int w, int h, const GlueModel& m, bool topScree
         button(l, w / 2 - 92, by, 84, 22, tr("Okay", "Ок"), true, false, topScreen ? "A" : nullptr);
         button(l, w / 2 + 8, by, 84, 22, tr("Cancel", "Отмена"), true, false, topScreen ? "B" : nullptr);
         if (!topScreen) {
-            addBottom(w / 2 - 92, by, 84, 22, GlueAction::DeleteCharacter, 0, kButton);
+            addBottom(w / 2 - 92, by, 84, 22, m.screen == GlueScreen::Saved ? GlueAction::SavedDelete : GlueAction::DeleteCharacter, 0, kButton);
             addBottom(w / 2 + 8, by, 84, 22, GlueAction::Back, 7, kButton);
         }
         return;
@@ -452,6 +490,7 @@ void GlueUi::buildTop(HudList& l, const GlueModel& m) {
         case GlueScreen::RealmList: topRealms(l, m); break;
         case GlueScreen::CharSelect: topChars(l, m); break;
         case GlueScreen::CharCreate: topCreate(l, m); break;
+        case GlueScreen::Saved: topSaved(l, m); break;
     }
     dialogs(l, kHudW, kHudH, m, true);
 }
@@ -482,7 +521,9 @@ void GlueUi::topLogin(HudList& l, const GlueModel& m) {
     addTop(318, 186, 76, 20, GlueAction::Offline, 0, kButton);
     button(l, 318, 210, 76, 22, tr("Quit", "Выход"), true, focused(kButton, GlueAction::Quit, 0));
     addTop(318, 210, 76, 22, GlueAction::Quit, 0, kButton);
-    l.text(4, 226, "Version 1.12.1 (5875)", kGlueDim, true, Font::Small);
+    button(l, 6, 198, 112, 22, tr("Saved logins", "Сохранённые"), true, focused(kButton, GlueAction::OpenSaved, 0));
+    addTop(6, 198, 112, 22, GlueAction::OpenSaved, 0, kButton);
+    l.text(4, 226, m.wotlk ? "Version 3.3.5a (12340)" : "Version 1.12.1 (5875)", kGlueDim, true, Font::Small);
 }
 
 void GlueUi::topRealms(HudList& l, const GlueModel& m) {
@@ -585,12 +626,13 @@ void GlueUi::topCreate(HudList& l, const GlueModel& m) {
     panel(l, 300, 0, 100, 240, 170);
     for (int i = 0; i < nc; ++i) {
         const glue::ClassInfo& c = cs[i];
-        const int x = 306 + (i % 3) * 31, y = 6 + (i / 3) * 31;
+        const int cols = nc > 9 ? 4 : 3, step = nc > 9 ? 24 : 31, bs = nc > 9 ? 22 : 27;   // ten classes on 3.3.5a
+        const int x = (nc > 9 ? 303 : 306) + (i % cols) * step, y = 6 + (i / cols) * (nc > 9 ? 30 : 31);
         char icon[16];
         snprintf(icon, sizeof icon, "class_%d", c.id);
         const bool ok = glue::allowed(create.race, c.id);
-        iconButton(l, x, y, 27, icon, tr(c.en, c.ru), create.cls == c.id, focused(kClass, GlueAction::None, c.id), ok);
-        addTop(x, y, 27, 27, GlueAction::None, c.id, kClass);
+        iconButton(l, x, y, bs, icon, tr(c.en, c.ru), create.cls == c.id, focused(kClass, GlueAction::None, c.id), ok);
+        addTop(x, y, bs, bs, GlueAction::None, c.id, kClass);
     }
     const uint8_t vals[5] = {create.skin, create.face, create.hairStyle, create.hairColor, create.facial};
     const std::vector<uint8_t>* lists[5] = {&m.appearance.skins, &m.appearance.faces, &m.appearance.hairStyles,
@@ -602,7 +644,7 @@ void GlueUi::topCreate(HudList& l, const GlueModel& m) {
         Image left = assets().sprite("glue_left"), right = assets().sprite("glue_right");
         if (left.ok()) l.image(303, y, 18, 18, left); else l.text(306, y + 3, "<", kGlueGold, true, Font::Normal);
         if (right.ok()) l.image(379, y, 18, 18, right); else l.text(386, y + 3, ">", kGlueGold, true, Font::Normal);
-        l.textCentered(350, y - 1, HudList::fit(lookLabel(k), 56, Font::Small), f ? kGlueText : kGlueGold, true, Font::Small);
+        l.textCentered(350, y - 1, HudList::fit(lookLabel(k, create.race, create.sex), 56, Font::Small), f ? kGlueText : kGlueGold, true, Font::Small);
         char b[16];
         if (m.appearanceKnown) {
             const auto& v = *lists[k];
@@ -627,6 +669,74 @@ void GlueUi::topCreate(HudList& l, const GlueModel& m) {
 }
 
 // =================================================================== touch screen
+void GlueUi::topSaved(HudList& l, const GlueModel& m) {
+    Image logo = assets().sprite("glue_logo");
+    if (logo.ok()) l.image(4, 2, logo.w / 2, logo.h / 2, logo, hudRgba(255, 255, 255, 160));
+    const int px = 14, py = 22, pw = 372, ph = 210;
+    panel(l, px, py, pw, ph);
+    l.textCentered(200, py + 8, tr("Saved Logins", "Сохранённые входы"), kGlueGold, true, Font::Normal);
+    const int cName = px + 14, cServer = px + 118, cVer = px + 286, hy = py + 28;
+    l.text(cName, hy, tr("Account", "Учётная запись"), kGlueGold, true, Font::Small);
+    l.text(cServer, hy, tr("Server", "Сервер"), kGlueGold, true, Font::Small);
+    l.text(cVer, hy, tr("Version", "Версия"), kGlueGold, true, Font::Small);
+    l.rect(px + 10, hy + 13, pw - 20, 1, kFrameDim);
+    const int rowH = 16, rows = 8, y0 = hy + 17;
+    const int n = m.saved ? (int)m.saved->size() : 0;
+    saved = std::clamp(saved, 0, std::max(0, n - 1));
+    const int first = std::clamp(saved - rows + 1, 0, std::max(0, n - rows));
+    for (int i = 0; i < rows && first + i < n; ++i) {
+        const SavedLogin& s = (*m.saved)[(size_t)(first + i)];
+        const int y = y0 + i * rowH;
+        const bool sel = first + i == saved;
+        if (sel) { l.rect(px + 10, y - 1, pw - 20, rowH, hudRgba(80, 80, 140, 170)); l.outline(px + 10, y - 1, pw - 20, rowH, kGlueGold); }
+        const uint32_t col = sel ? kGlueText : hudRgba(255, 230, 140);
+        l.textFit(cName, y + 1, s.account, cServer - cName - 6, col, true, Font::Small);
+        l.textFit(cServer, y + 1, s.server, cVer - cServer - 6, col, true, Font::Small);
+        l.textFit(cVer, y + 1, s.versionLabel(), px + pw - 12 - cVer, col, true, Font::Small);
+    }
+    if (!n) l.textCentered(200, y0 + 30, tr("Nothing saved yet", "Пока пусто"), kGlueDim, true, Font::Normal);
+    button(l, 60, py + ph - 30, 84, 22, tr("Use", "Выбрать"), n > 0, false, "A");
+    button(l, 158, py + ph - 30, 84, 22, tr("Remove", "Удалить"), n > 0, false, "Y");
+    button(l, 256, py + ph - 30, 84, 22, tr("Back", "Назад"), true, false, "B");
+}
+
+void GlueUi::bottomSaved(HudList& l, const GlueModel& m) {
+    l.textCentered(160, 4, tr("Saved Logins", "Сохранённые входы"), kGlueGold, true, Font::Normal);
+    const int n = m.saved ? (int)m.saved->size() : 0;
+    const int rowH = 30, rows = 5, y0 = 22;
+    saved = std::clamp(saved, 0, std::max(0, n - 1));
+    listScroll_ = std::clamp(listScroll_, 0, std::max(0, n - rows));
+    if (saved < listScroll_) listScroll_ = saved;
+    if (saved >= listScroll_ + rows) listScroll_ = saved - rows + 1;
+    for (int i = 0; i < rows && listScroll_ + i < n; ++i) {
+        const int idx = listScroll_ + i;
+        const SavedLogin& s = (*m.saved)[(size_t)idx];
+        const int y = y0 + i * rowH;
+        const bool sel = idx == saved;
+        l.rect(8, y, 284, rowH - 2, sel ? hudRgba(80, 80, 140, 200) : (i & 1) ? kRowAlt : kRow);
+        if (sel) l.outline(8, y, 284, rowH - 2, kGlueGold);
+        l.textFit(14, y + 2, s.account, 196, kGlueText, true, Font::Normal);
+        l.textFit(14, y + 15, s.server, 270, kGlueDim, false, Font::Small);
+        l.textRight(286, y + 4, s.versionLabel(), kGlueGold, true, Font::Small);
+        addBottom(8, y, 284, rowH - 2, GlueAction::None, idx, kSavedRow);
+    }
+    if (!n) l.textCentered(160, 80, tr("Logins are saved when they succeed.", "Успешные входы сохраняются."), kGlueDim, false, Font::Small);
+    if (n > rows) {
+        button(l, 296, y0, 20, 70, "^", listScroll_ > 0, false);
+        addBottom(296, y0, 20, 70, GlueAction::None, 0, kScrollUp);
+        button(l, 296, y0 + 76, 20, 70, "v", listScroll_ + rows < n, false);
+        addBottom(296, y0 + 76, 20, 70, GlueAction::None, 0, kScrollDown);
+    }
+    button(l, 8, 178, 148, 24, tr("Save the current one (X)", "Сохранить текущий (X)"), true, false);
+    addBottom(8, 178, 148, 24, GlueAction::SavedAdd, 0, kButton);
+    button(l, 164, 178, 148, 24, tr("Remove (Y)", "Удалить (Y)"), n > 0, false);
+    if (n) addBottom(164, 178, 148, 24, GlueAction::SavedDelete, 0, kButton);
+    button(l, 8, 208, 148, 26, tr("Use this login", "Выбрать"), n > 0, false);
+    if (n) addBottom(8, 208, 148, 26, GlueAction::SavedUse, 0, kButton);
+    button(l, 164, 208, 148, 26, tr("Back", "Назад"), true, false);
+    addBottom(164, 208, 148, 26, GlueAction::SavedBack, 0, kButton);
+}
+
 void GlueUi::buildBottom(HudList& l, const GlueModel& m) {
     l.clear();
     bottom_.clear();
@@ -636,6 +746,7 @@ void GlueUi::buildBottom(HudList& l, const GlueModel& m) {
         case GlueScreen::RealmList: bottomRealms(l, m); break;
         case GlueScreen::CharSelect: bottomChars(l, m); break;
         case GlueScreen::CharCreate: bottomCreate(l, m); break;
+        case GlueScreen::Saved: bottomSaved(l, m); break;
     }
     dialogs(l, kTouchW, kTouchH, m, false);
 }
@@ -655,10 +766,15 @@ void GlueUi::bottomLogin(HudList& l, const GlueModel& m) {
         l.textFit(16, y + 15, rows[i].v, 288, kGlueText, true, Font::Normal);
         addBottom(8, y, 304, 30, rows[i].a, 0, kButton);
     }
-    button(l, 90, 130, 140, 30, tr("Login", "Войти"), true, false);
-    addBottom(90, 130, 140, 30, GlueAction::Login, 0, kButton);
+    button(l, 8, 130, 148, 30, tr("Login", "Войти"), true, false);
+    addBottom(8, 130, 148, 30, GlueAction::Login, 0, kButton);
+    char sv[48];
+    snprintf(sv, sizeof sv, "%s (%d)", tr("Saved logins", "Сохранённые"), m.saved ? (int)m.saved->size() : 0);
+    button(l, 164, 130, 148, 30, sv, true, false);
+    addBottom(164, 130, 148, 30, GlueAction::OpenSaved, 0, kButton);
     char p[32], g[32];
     if (m.forever) snprintf(p, sizeof p, "Forever 1.60");
+    else if (m.wotlk) snprintf(p, sizeof p, "WotLK 3.3.5a");
     else if (m.turtle) snprintf(p, sizeof p, "Turtle 1.18");   // 6.58: Turtle WoW clones (build 7272)
     else snprintf(p, sizeof p, "%s %d", tr("Protocol", "Протокол"), m.protocol);
     snprintf(g, sizeof g, "%s %s", tr("Log", "Журнал"), m.packetLog ? tr("on", "вкл") : tr("off", "выкл"));

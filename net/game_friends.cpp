@@ -18,7 +18,6 @@ enum : uint16_t {
     SMSG_GUILD_DECLINE = 0x086, CMSG_GUILD_ROSTER = 0x089, SMSG_GUILD_ROSTER = 0x08A, CMSG_GUILD_LEAVE = 0x08D,
     SMSG_GUILD_EVENT = 0x092, SMSG_GUILD_COMMAND_RESULT = 0x093,
 };
-constexpr uint16_t kPlayerGuildId = 191;   // PLAYER_GUILDID (vMaNGOS UpdateFields_1_12_1.h)
 
 const char* friendResultText(uint8_t r) {
     switch (r) {
@@ -83,7 +82,7 @@ void GameSession::removeIgnore(uint64_t guid, uint32_t nowMs) {
 
 uint32_t GameSession::guildId() const {
     const WorldObject* me = selfObject();
-    return me ? me->field(kPlayerGuildId) : 0;
+    return me ? me->field(UF::PLAYER_GUILDID) : 0;
 }
 
 std::string GameSession::guildNameOf(uint32_t id) const {
@@ -93,7 +92,7 @@ std::string GameSession::guildNameOf(uint32_t id) const {
 
 std::string GameSession::unitSubtitle(const WorldObject& o) const {
     if (o.type == ObjType::Player) {
-        const uint32_t gid = o.field(kPlayerGuildId);
+        const uint32_t gid = o.field(UF::PLAYER_GUILDID);
         if (!gid) return {};
         const std::string n = guildNameOf(gid);
         return n.empty() ? std::string() : "<" + n + ">";
@@ -108,7 +107,7 @@ void GameSession::updateGuildNames(uint32_t nowMs) {
     int asked = 0;
     for (auto& [guid, o] : objects.all()) {
         if (o.type != ObjType::Player) continue;
-        const uint32_t gid = o.field(kPlayerGuildId);
+        const uint32_t gid = o.field(UF::PLAYER_GUILDID);
         if (!gid || guildNames_.count(gid)) continue;
         auto it = guildAskMs_.find(gid);
         if (it != guildAskMs_.end() && nowMs - it->second < 10000) continue;
@@ -266,6 +265,7 @@ bool GameSession::handleFriends(uint16_t op, const Bytes& data, uint32_t nowMs) 
                 case 13: addLocal(a(0) + " has gone offline.", nowMs); break;
                 default: break;
             }
+            if (ev >= 15) guildBankEvent(ev, args, nowMs);
             if (ev == 3 || ev == 4 || ev == 5 || ev == 11 || ev == 12 || ev == 13) guild.rosterSeen = false;   // the Social tab asks again
             return true;
         }

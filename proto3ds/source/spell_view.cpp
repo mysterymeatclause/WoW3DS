@@ -114,6 +114,8 @@ void SpellView::update(w3n::GameSession& g, uint32_t nowMs, const float cam[3], 
     }
     // what lasts on the units near the camera (stage 5.34)
     units_.clear();
+    auraStore_.clear();
+    std::vector<std::pair<size_t, size_t>> stored;   // unit index, its first aura in auraStore_
     for (auto& [guid, o] : g.objects.all()) {
         if (!o.hasPos || (o.type != w3n::ObjType::Unit && o.type != w3n::ObjType::Player)) continue;
         float p[3];
@@ -132,9 +134,15 @@ void SpellView::update(w3n::GameSession& g, uint32_t nowMs, const float cam[3], 
         if (o.fields.size() > (size_t)w3n::UF::UNIT_FIELD_AURA + 48) {
             u.auras = &o.fields[w3n::UF::UNIT_FIELD_AURA];
             u.auraCount = 48;
+        } else if (w3n::UF::UNIT_FIELD_AURA == w3n::UF::kNone) {   // 3.3.5a: from SMSG_AURA_UPDATE
+            const size_t from = auraStore_.size();
+            for (const auto& a : g.auras(o, nowMs)) auraStore_.push_back(a.spell);
+            u.auraCount = (int)(auraStore_.size() - from);
+            stored.push_back({units_.size(), from});
         }
         units_.push_back(u);
     }
+    for (const auto& [unit, from] : stored) units_[unit].auras = auraStore_.data() + from;   // (only now: the store has stopped growing)
     lasting_.update(dir_, table_, units_, nowMs);
     dir_.update(nowMs, where, placed_);
     for (const sfx::Placed& p : placed_) {

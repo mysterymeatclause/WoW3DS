@@ -49,6 +49,8 @@ struct PadConfig {
                                       // (the scene is drawn lower and upscaled by the PICA TEV; wide doubles it)
     bool doodads = true;              // small world objects (trees, rocks, furniture)
     bool showStats = false;          // 5.35e: FPS and ping, small, at the bottom centre of the top screen
+    bool meter = false;              // the damage meter on the top screen while fighting
+    bool roleplay = false;           // swap roleplay profiles with Total RP 2 users (3.3.5a)
     int effects = 2;                  // stage 5.32: particles and lamp glows: 0 off, 1 low, 2 high
     bool bigText = false;             // chat and lists on the touch screen in the bigger font
     bool chatBubbles = true;          // 6.67: say / yell / party lines in a bubble over the speaker

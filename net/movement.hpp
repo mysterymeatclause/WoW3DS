@@ -21,6 +21,7 @@ namespace MoveFlag {
 enum : uint32_t {
     Forward = 0x1, Backward = 0x2, StrafeLeft = 0x4, StrafeRight = 0x8,
     TurnLeft = 0x10, TurnRight = 0x20, PitchUp = 0x40, PitchDown = 0x80,
+    Ascending = 0x8000, Descending = 0x10000,   // flying up / down (3.3.5a; other bits on the wire)
     WalkMode = 0x100, Levitating = 0x400, FixedZ = 0x800, Root = 0x1000,
     Jumping = 0x2000, FallingFar = 0x4000, Swimming = 0x200000, SplineEnabled = 0x400000,
     CanFly = 0x800000, Flying = 0x1000000, OnTransport = 0x2000000, SplineElevation = 0x4000000,
@@ -39,6 +40,7 @@ enum : uint16_t {
     Teleport = 0x0C5, TeleportAck = 0x0C7, FallLand = 0x0C9, StartSwim = 0x0CA, StopSwim = 0x0CB,
     SetFacing = 0x0DA, SetPitch = 0x0DB, WorldportAck = 0x0DC, Heartbeat = 0x0EE,
     Root = 0x0EC, Unroot = 0x0ED,
+    StartAscend = 0x359, StopAscend = 0x35A, StartDescend = 0x3A7,   // 3.3.5a flight
 };
 // True for the MSG_MOVE_* opcodes the server relays from other players.
 bool isRelayedMove(uint16_t op);
@@ -60,8 +62,15 @@ void writeMovementInfo(Writer& w, const MovementInfo& m);
 // Turtle's incoming layout uses a packed transport GUID plus transport time; Vanilla does not.
 bool readMovementInfo(Reader& r, MovementInfo& m, bool turtleTransport = false);
 
+// 3.3.5a's wire form of the same information (other flag bits, a second u16 of flags, a packed transport GUID).
+void writeMovementInfoWotlk(Writer& w, const MovementInfo& m);
+bool readMovementInfoWotlk(Reader& r, MovementInfo& m);
+uint32_t moveFlagsToWotlk(uint32_t flags);
+uint32_t moveFlagsFromWotlk(uint32_t flags);
+
 struct MoveSpeeds {
     float walk = 2.5f, run = 7.0f, runBack = 4.5f, swim = 4.722222f, swimBack = 2.5f, turn = 3.141594f;
+    float flight = 7.0f, flightBack = 4.5f;   // 3.3.5a
     // Ground speed for a set of movement flags (backward wins over forward, as in the client).
     float forFlags(uint32_t flags) const;
 };
@@ -96,7 +105,7 @@ public:
     // Server-toggled states (SMSG_MOVE_WATER_WALK / FEATHER_FALL / SET_HOVER and their opposites): the flag is
     // carried in every movement packet from now on, as the stock client does. Kept across reset() (teleports).
     void setFlag(uint32_t flag, bool on);
-    static constexpr uint32_t kStickyFlags = MoveFlag::WaterWalking | MoveFlag::SafeFall | MoveFlag::Hover;
+    static constexpr uint32_t kStickyFlags = MoveFlag::WaterWalking | MoveFlag::SafeFall | MoveFlag::Hover | MoveFlag::CanFly;
     bool rooted() const { return (m_.flags & MoveFlag::Root) != 0; }
     bool airborne() const { return (m_.flags & MoveFlag::Jumping) != 0; }
 
@@ -118,6 +127,15 @@ public:
     void clearTransport(uint32_t nowMs);                                                        // stepped off: heartbeat
     bool onTransport() const { return (m_.flags & MoveFlag::OnTransport) != 0; }
 
+    // Flying (3.3.5a, on a flying mount or in flight form). The server says whether we may (CanFly: SMSG_MOVE_SET_CAN_FLY);
+    // taking off sends MSG_MOVE_START_ASCEND, and while Flying the packets carry the pitch as in water.
+    void setCanFly(bool on);
+    bool canFly() const { return (m_.flags & MoveFlag::CanFly) != 0; }
+    bool flying() const { return (m_.flags & MoveFlag::Flying) != 0; }
+    void startFly(uint32_t nowMs);                // off the ground (or out of a fall) and climbing
+    void setAscending(bool on, uint32_t nowMs);
+    void stopFly(uint32_t nowMs);                 // touched down
+    void setFlyPitch(float pitch) { if (flying()) m_.pitch = pitch; }
     // Current movement info stamped with nowMs (used by force-change ACKs).
     MovementInfo snapshot(uint32_t nowMs) const;
     const MovementInfo& info() const { return m_; }

@@ -26,7 +26,7 @@ const SceneSrc kScenes[] = {
     {1, "UI_Human"}, {2, "UI_Orc"}, {3, "UI_Dwarf"}, {4, "UI_NightElf"}, {5, "UI_Scourge"}, {6, "UI_Tauren"},
     {7, "UI_Dwarf"}, {8, "UI_Orc"},
     // 6.99: Turtle WoW's races - their own backdrop when the client has one, else the nearest (first that exists)
-    {9, "UI_Goblin|UI_Orc"}, {10, "UI_HighElf|UI_BloodElf|UI_NightElf"},
+    {9, "UI_Goblin|UI_Orc"}, {10, "UI_HighElf|UI_BloodElf|UI_NightElf"}, {11, "UI_Draenei"},   // 11: 3.3.5a
 };
 }  // namespace
 

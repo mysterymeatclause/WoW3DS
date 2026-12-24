@@ -47,6 +47,9 @@ struct HudList {
     void clear() { q.clear(); noClip(); fade = 255; }
     void rect(int x, int y, int w, int h, uint32_t color);
     void outline(int x, int y, int w, int h, uint32_t color);                 // 1 px frame inside the rectangle
+    // 3.3.5a raid target mark (0 star, circle, diamond, triangle, moon, square, cross, 7 skull), size x size pixels,
+    // drawn from rectangles (the client's own icons are not in the pack).
+    void mark(int x, int y, int size, int icon);
     // A bar: dark border, background, fill 0..1 from the left.
     void bar(int x, int y, int w, int h, float fill, uint32_t fillColor, uint32_t back = hudRgba(0, 0, 0, 170));
     // Text (UTF-8) with the line top at y. Missing glyphs show as '?'. Returns the width in pixels.

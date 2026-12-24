@@ -1,3 +1,5 @@
+#include <cerrno>
+#include <filesystem>
 #include <cmath>
 #include "conv.h"
 #include "w3d_liquid.h"
@@ -55,8 +57,25 @@ bool PackWriter::add(uint32_t type, uint32_t id, std::vector<uint8_t> blob) {
     Item it{type, id, pos_, (uint32_t)blob.size()};
     if (spill_) {
         // reads and writes of one stream must be separated by a seek
-        if (std::fseek(spill_, 0, SEEK_END) != 0 || (!blob.empty() && std::fwrite(blob.data(), 1, blob.size(), spill_) != blob.size())) {
-            std::fprintf(stderr, "cannot write the spill file %s (disk full?)\n", spillPath_.c_str());
+        errno = 0;
+#ifdef _WIN32
+        const bool at = _fseeki64(spill_, 0, SEEK_END) == 0;   // the pool of a whole game passes 2 GB
+#else
+        const bool at = fseeko(spill_, 0, SEEK_END) == 0;
+#endif
+        if (!at || (!blob.empty() && std::fwrite(blob.data(), 1, blob.size(), spill_) != blob.size())) {
+            const int err = errno;
+            std::error_code ec;
+            const auto dir = std::filesystem::absolute(std::filesystem::path(spillPath_), ec).parent_path();
+            const auto space = std::filesystem::space(dir, ec);
+            char why[512];
+            std::snprintf(why, sizeof why, "cannot write %s: %s. Free space on that drive: %.1f GB; written to this file so far: %.1f GB.",
+                          spillPath_.c_str(), err ? std::strerror(err) : "unknown error", ec ? -1.0 : space.available / 1073741824.0,
+                          pos_ / 1073741824.0);
+            std::fprintf(stderr, "%s\n", why);
+            progressDone("%s", why);   // (on the screen too: the log holds everything else)
+            std::fclose(spill_);
+            std::remove(spillPath_.c_str());   // it can be many GB
             std::exit(5);
         }
     } else {
@@ -731,7 +750,7 @@ int printPackInfo(const std::string& path) {
             if (c.x + c.w > W3D_CHAR_ATLAS || c.y + c.h > W3D_CHAR_ATLAS) return fail("character layer outside the atlas");
         } else if (e[i].type == W3D_ENTRY_ITEM) {
             if (!w3d_item_valid(p, e[i].size)) return fail("item size");
-            W3dItemDisplay d; std::memcpy(&d, p, sizeof d);
+            W3dItemDisplay d{}; std::memcpy(&d, p, std::min<size_t>(sizeof d, e[i].size));
             for (int sx = 0; sx < 2; ++sx) {
                 for (uint32_t im : d.img[sx])
                     if (im && !byKey.count({W3D_ENTRY_CHARIMG, im})) return fail("item layer not packed");
@@ -739,6 +758,8 @@ int printPackInfo(const std::string& path) {
                 if (d.model[sx] && !byKey.count({W3D_ENTRY_MODEL, d.model[sx]})) return fail("item model not packed");
             }
             for (uint32_t m : d.helm)
+                if (m && !byKey.count({W3D_ENTRY_MODEL, m})) return fail("item helmet model not packed");
+            for (uint32_t m : d.helmBc)
                 if (m && !byKey.count({W3D_ENTRY_MODEL, m})) return fail("item helmet model not packed");
         } else if (e[i].type == W3D_ENTRY_GLUE) {
             if (e[i].size < sizeof(W3dGlueScene)) return fail("glue scene size");

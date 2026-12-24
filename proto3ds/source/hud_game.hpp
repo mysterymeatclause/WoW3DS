@@ -52,6 +52,7 @@ struct HudInput {
     bool chatBubbles = true;              // 6.67: say / yell / party lines in a bubble over the speaker
     bool dim = true;                      // UI stage 2: frames fade out of combat
     bool showStats = false;               // 5.35e: FPS and ping at the bottom centre
+    bool meter = false;                   // the damage meter, in the quest tracker's place while fighting
     float fps = 0;
     uint32_t pingMs = 0;                  // the last pong (0 = none yet)
     int drawDistYd = 0, detailPct = 100;  // 6.72: the automatic draw distance while it trims (0: not trimming)

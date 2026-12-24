@@ -33,6 +33,13 @@ bool itemOf(GameSession& g, const WorldObject& o, int slot, uint32_t* cls, uint3
         return true;
     }
     const int v = slot == 15 ? 0 : slot == 16 ? 1 : 2;
+    if (const uint32_t entry = o.field((uint16_t)(UF::UNIT_VIRTUAL_ITEM_SLOT_ID + v))) {   // 3.3.5a
+        const ItemInfo* it = g.itemInfo(entry);
+        if (!it || it->missing) return false;
+        *cls = it->cls;
+        *sub = it->subclass;
+        return true;
+    }
     const uint32_t info = o.field((uint16_t)(UF::UNIT_VIRTUAL_ITEM_INFO + v * 2));
     if (!info) return false;
     *cls = info & 0xFF;
@@ -44,7 +51,8 @@ bool itemOf(GameSession& g, const WorldObject& o, int slot, uint32_t* cls, uint3
 // thrown -> throw; a wand releases like a spell. A creature without ranged item info shoots a bow.
 CastLook rangedLook(GameSession& g, const WorldObject& o) {
     uint32_t rc = 0, rs = 0;
-    if (!itemOf(g, o, 17, &rc, &rs) || rc != 2) return CastLook::Bow;
+    // (a player without a ranged weapon - a relic, a libram, nothing - shoots nothing)
+    if (!itemOf(g, o, 17, &rc, &rs) || rc != 2) return o.type == ObjType::Player ? CastLook::Spell : CastLook::Bow;
     switch (rs) {
         case 3: case 18: return CastLook::Rifle;
         case 16: return CastLook::Thrown;
@@ -101,6 +109,13 @@ void fillEquipment(GameSession& g, const WorldObject& o, CreatureSeen& c) {
     }
     static const int kSlot[3] = {W3D_EQ_MAINHAND, W3D_EQ_OFFHAND, W3D_EQ_RANGED};   // UNIT_VIRTUAL_ITEM slots
     for (int v = 0; v < 3; ++v) {
+        if (const uint32_t entry = o.field((uint16_t)(UF::UNIT_VIRTUAL_ITEM_SLOT_ID + v))) {   // 3.3.5a: an item entry
+            const ItemInfo* it = g.itemInfo(entry);   // asks the server the first time; the unit is redrawn when it answers
+            if (!it || it->missing) continue;
+            c.equip[kSlot[v]] = it->displayId;
+            c.equipInv[kSlot[v]] = (uint8_t)it->inventoryType;
+            continue;
+        }
         c.equip[kSlot[v]] = o.field((uint16_t)(UF::UNIT_VIRTUAL_ITEM_SLOT_DISPLAY + v));
         c.equipInv[kSlot[v]] = (uint8_t)(o.field((uint16_t)(UF::UNIT_VIRTUAL_ITEM_INFO + v * 2 + 1)) & 0xFF);
     }
@@ -131,6 +146,7 @@ void fillUnitState(GameSession& g, const WorldObject& o, uint32_t nowMs, Creatur
     }
     c.stunned = (flags & kStunned) != 0;
     c.standState = o.standState();
+    c.stealth = o.stealthed();
     c.loopAnim = (uint16_t)g.emotes.anim(o.emoteState());
     c.emoteAnim = (uint16_t)g.emotes.anim(o.emote);
     c.emoteMs = o.emoteMs;
@@ -161,13 +177,15 @@ void fillUnitState(GameSession& g, const WorldObject& o, uint32_t nowMs, Creatur
     c.castGoObject = o.castGoAtObject;
     c.castGoLook = CastLook::Spell;
     c.rangedStance = CastLook::Spell;
+    c.castGoAnim = g.spellNames.castAnim(o.castGoSpell);
+    c.precastAnim = c.casting == 1 || c.casting == 2 ? g.spellNames.precastAnim(g.castOf(o.guid, nowMs).spell) : 0;
     {
         const bool goRanged = rangedSpell(g, o.castGoSpell);
         const CastState cs = g.castOf(o.guid, nowMs);
         const bool aiming = cs.active && rangedSpell(g, cs.spell) && (c.casting == 1 || c.casting == 2);
         if (goRanged || aiming) {
             const CastLook look = rangedLook(g, o);
-            if (goRanged) c.castGoLook = look;
+            if (goRanged) { c.castGoLook = look; c.castGoAnim = 0; }   // (by the weapon held, not the spell: a gun or a bow)
             // ready to shoot: while aiming, and between the shots of Auto Shot (its swing timer is 2-3 s)
             if (look != CastLook::Spell && (aiming || (o.castGoMs && nowMs - o.castGoMs < 3500))) {
                 c.rangedStance = look;
@@ -176,7 +194,9 @@ void fillUnitState(GameSession& g, const WorldObject& o, uint32_t nowMs, Creatur
         }
     }
     c.mountDisplay = o.field(UF::UNIT_MOUNTDISPLAYID);
-    c.flying = o.taxiFlight();
+    // 3.3.5a: UNIT_FIELD_BYTES_1 byte 3 is the animation tier (2 hover, 3 fly)
+    c.hover = g.wotlk() && o.type == ObjType::Unit && (o.field(UF::UNIT_BYTES_1) >> 24) >= 2;
+    c.flying = o.taxiFlight() || (c.moveFlags & MoveFlag::Flying) != 0;   // (3.3.5a: a flying mount)
     fillEquipment(g, o, c);
 }
 
@@ -201,7 +221,7 @@ bool fillCorpse(const WorldObject& o, CreatureSeen& c) {
     l.hairStyle = (uint8_t)((b2 >> 8) & 0xFF);
     l.hairColor = (uint8_t)((b2 >> 16) & 0xFF);
     l.facialHair = (uint8_t)((b2 >> 24) & 0xFF);
-    if (!l.race || l.race > 10) return false;   // the eight races of 1.12 and the two of Turtle WoW
+    if (!l.race || l.race > 11) return false;   // the eight of 1.12, the two of Turtle WoW, 3.3.5a's Draenei
     c.lookParts = l;
     c.look = w3d_look_key(&c.lookParts);
     c.displayId = o.corpseDisplay();

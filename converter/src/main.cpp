@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 
 using namespace w3d;
 
@@ -57,6 +58,7 @@ static void usage() {
         "  --explain-spell L     print the Spell -> SpellVisual -> Kit -> EffectName chain of these spell ids (comma list)\n"
         "  --spell-fx            only the spell effects into -o pack (normally with the creatures / --all)\n"
         "  --skybox              only the sky models (LightSkybox.dbc) into -o pack (normally with the creatures / --all)\n"
+        "  --character-models    only the player race models into -o pack (name it characters.w3dp: the app prefers it)\n"
         "  --doodad-coll-tris N  collision triangle budget per doodad model (default 0 = all; 96 was the limit before 6.18)\n"
         "  --no-exact-ground     no GRND entries (the ground to walk on = the old 129x129 grid of the drawn corners)\n"
         "  --no-terrain-centers  do not draw the centre vertices (cheaper; the walker then sinks up to ~1 yd on rough ground)\n"
@@ -110,7 +112,8 @@ int w3dCliMain(int argc, char** argv) {
     w3d::installCrashGuard();
     Options o;
     std::string info;
-    bool textsOnly = false, uiMode = false, soundMode = false, spellFxMode = false, skyboxMode = false, listLocales = false;
+    bool textsOnly = false, uiMode = false, soundMode = false, spellFxMode = false, skyboxMode = false, charModelMode = false, listLocales = false;
+    std::vector<std::string> extract;   // --extract <file in the game data>: copied out as it is (to report a broken model)
     std::vector<uint32_t> explainIds;
     SoundOptions so;
     UiOptions uo;
@@ -231,10 +234,12 @@ int w3dCliMain(int argc, char** argv) {
         else if (a == "--info") info = next();
         else if (a == "--texts-only") textsOnly = true;
         else if (a == "--list-locales") listLocales = true;
+        else if (a == "--extract") extract.push_back(next());
         else if (a == "--ui") uiMode = true;
         else if (a == "--sound") soundMode = true;
         else if (a == "--spell-fx") spellFxMode = true;
         else if (a == "--skybox") skyboxMode = true;
+        else if (a == "--character-models") charModelMode = true;
         else if (a == "--explain-spell") {   // 5.35f: comma list of Spell.dbc ids
             for (const char* q = next(); *q;) {
                 char* e = nullptr;
@@ -286,6 +291,20 @@ int w3dCliMain(int argc, char** argv) {
         progress(true, "opening the game data in %s ...", o.dataDir.c_str());
         if (cascDir.empty() && !data.open(o.dataDir)) { std::fprintf(stderr, "no files under %s\n", o.dataDir.c_str()); return 1; }
     }
+    if (!extract.empty()) {
+        std::error_code ec;
+        const std::filesystem::path to = o.out == "test.w3dp" ? std::filesystem::path("extracted") : std::filesystem::path(o.out);
+        std::filesystem::create_directories(to, ec);
+        int missing = 0;
+        for (const std::string& name : extract) {
+            std::vector<uint8_t> f;
+            if (!data.read(name, f)) { std::printf("not found: %s\n", name.c_str()); ++missing; continue; }
+            const std::filesystem::path file = to / name.substr(name.find_last_of("\\/") + 1);
+            std::ofstream(file, std::ios::binary).write((const char*)f.data(), (std::streamsize)f.size());
+            std::printf("copied: %s (%zu bytes)\n", file.string().c_str(), f.size());
+        }
+        return missing ? 1 : 0;
+    }
     if (listLocales) {   // 7.16: the GUI's "Check available languages"
         std::vector<std::string> found;
         if (cascDir.empty()) found = availableLocales(data);
@@ -323,6 +342,18 @@ int w3dCliMain(int argc, char** argv) {
         std::printf("wrote %s\n", o.out.c_str());
         return 0;
     }
+    if (charModelMode) {   // the player race models again, over the ones of the full conversion
+        if (o.synthetic) { std::fputs("--character-models needs --data\n", stderr); return 1; }
+        PackWriter pack;
+        ConvStats st;
+        const size_t n = convertCharacterModels(o, data, pack, st);
+        if (!n) { std::fputs("no character models found\n", stderr); return 4; }
+        const size_t shapes = addObjectShapes(o, data, pack);
+        std::printf("  %zu solid object shapes\n", shapes);
+        if (!pack.write(o.out)) { std::fprintf(stderr, "cannot write %s\n", o.out.c_str()); return 3; }
+        std::printf("  %zu character models, %zu failed\nwrote %s\n", n, st.creatureModelsFailed, o.out.c_str());
+        return st.creatureModelsFailed ? 4 : 0;
+    }
     if (skyboxMode) {   // 6.61: a pack with the sky models only (tests; --all puts them into the pool)
         if (o.synthetic) { std::fputs("--skybox needs --data\n", stderr); return 1; }
         PackWriter pack;
@@ -350,10 +381,14 @@ int w3dCliMain(int argc, char** argv) {
         exportSpellDescriptions(data, textDir() + "spelldesc.bin", o.verbose);
         exportFactions(data, textDir() + "factions.txt", o.verbose);
         exportTalents(data, textDir() + "talents.txt", o.verbose);
+        exportBarber(data, textDir() + "barber.txt", o.verbose);
+        exportTitles(data, textDir() + "titles.txt", o.verbose);
         exportSkills(data, textDir() + "skills.txt", o.verbose);
         exportRecipes(data, textDir() + "recipes.txt", o.verbose);
         exportTaxi(data, textDir() + "taxi.txt", o.verbose);
         exportLocks(data, textDir() + "locks.txt", o.verbose);
+        exportAchievements(data, textDir() + "achievements.txt", o.verbose);
+        exportDungeons(data, textDir() + "dungeons.txt", o.verbose);
         exportAreaTriggers(data, textDir() + "areatriggers.txt", o.verbose);
         exportEmotes(data, textDir() + "emotes.txt", o.verbose);
         exportSky(data, textDir() + "sky.txt", o.verbose);
@@ -370,10 +405,14 @@ int w3dCliMain(int argc, char** argv) {
         exportSpellDescriptions(data, textDir() + "spelldesc.bin", o.verbose);
         bool facts = exportFactions(data, textDir() + "factions.txt", o.verbose);
         exportTalents(data, textDir() + "talents.txt", o.verbose);
+        exportBarber(data, textDir() + "barber.txt", o.verbose);
+        exportTitles(data, textDir() + "titles.txt", o.verbose);
         exportSkills(data, textDir() + "skills.txt", o.verbose);
         exportRecipes(data, textDir() + "recipes.txt", o.verbose);
         exportTaxi(data, textDir() + "taxi.txt", o.verbose);
         exportLocks(data, textDir() + "locks.txt", o.verbose);
+        exportAchievements(data, textDir() + "achievements.txt", o.verbose);
+        exportDungeons(data, textDir() + "dungeons.txt", o.verbose);
         exportAreaTriggers(data, textDir() + "areatriggers.txt", o.verbose);
         exportEmotes(data, textDir() + "emotes.txt", o.verbose);
         exportSky(data, textDir() + "sky.txt", o.verbose);
@@ -454,10 +493,14 @@ int w3dCliMain(int argc, char** argv) {
         exportSpellDescriptions(data, textDir() + "spelldesc.bin", o.verbose);
         exportFactions(data, textDir() + "factions.txt", o.verbose);
         exportTalents(data, textDir() + "talents.txt", o.verbose);
+        exportBarber(data, textDir() + "barber.txt", o.verbose);
+        exportTitles(data, textDir() + "titles.txt", o.verbose);
         exportSkills(data, textDir() + "skills.txt", o.verbose);
         exportRecipes(data, textDir() + "recipes.txt", o.verbose);
         exportTaxi(data, textDir() + "taxi.txt", o.verbose);
         exportLocks(data, textDir() + "locks.txt", o.verbose);
+        exportAchievements(data, textDir() + "achievements.txt", o.verbose);
+        exportDungeons(data, textDir() + "dungeons.txt", o.verbose);
         exportAreaTriggers(data, textDir() + "areatriggers.txt", o.verbose);
         exportEmotes(data, textDir() + "emotes.txt", o.verbose);
         exportSky(data, textDir() + "sky.txt", o.verbose);

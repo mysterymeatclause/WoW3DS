@@ -14,7 +14,8 @@ float normalizeAngle(float a) {
 
 bool MoveOp::isRelayedMove(uint16_t op) {
     return (op >= StartForward && op <= SetWalkMode) || op == FallLand || op == StartSwim || op == StopSwim ||
-           op == SetFacing || op == SetPitch || op == Heartbeat || op == Root || op == Unroot;
+           op == SetFacing || op == SetPitch || op == Heartbeat || op == Root || op == Unroot ||
+           op == StartAscend || op == StopAscend || op == StartDescend;
 }
 
 const char* MoveOp::name(uint16_t op) {
@@ -39,6 +40,11 @@ const char* MoveOp::name(uint16_t op) {
     }
 }
 
+// (CanFly too: a flyer of 3.3.5a, whose packets pass through this form on the way to the wire)
+static bool hasPitch(uint32_t f) {
+    return (f & MoveFlag::Swimming) || (f & (MoveFlag::Flying | MoveFlag::CanFly)) == (MoveFlag::Flying | MoveFlag::CanFly);
+}
+
 void writeMovementInfo(Writer& w, const MovementInfo& m) {
     w.u32(m.flags);
     w.u32(m.time);
@@ -47,7 +53,7 @@ void writeMovementInfo(Writer& w, const MovementInfo& m) {
         w.u64(m.transportGuid);   // MovementInfo::Read on Vanilla reads ObjectGuid, not PackedGuidReader
         w.f32(m.tx); w.f32(m.ty); w.f32(m.tz); w.f32(m.to);
     }
-    if (m.flags & MoveFlag::Swimming) w.f32(m.pitch);
+    if (hasPitch(m.flags)) w.f32(m.pitch);
     w.u32(m.fallTime);
     if (m.flags & MoveFlag::Jumping) {
         w.f32(m.jumpZSpeed); w.f32(m.jumpSin); w.f32(m.jumpCos); w.f32(m.jumpXYSpeed);
@@ -64,7 +70,72 @@ bool readMovementInfo(Reader& r, MovementInfo& m, bool turtleTransport) {
         m.tx = r.f32(); m.ty = r.f32(); m.tz = r.f32(); m.to = r.f32();
         if (turtleTransport) r.u32();
     }
-    if (m.flags & MoveFlag::Swimming) m.pitch = r.f32();
+    if (hasPitch(m.flags)) m.pitch = r.f32();
+    m.fallTime = r.u32();
+    if (m.flags & MoveFlag::Jumping) {
+        m.jumpZSpeed = r.f32(); m.jumpSin = r.f32(); m.jumpCos = r.f32(); m.jumpXYSpeed = r.f32();
+    }
+    if (m.flags & MoveFlag::SplineElevation) m.splineElevation = r.f32();
+    return !r.bad;
+}
+
+// ------------------------------------------------------------------ 3.3.5a
+// MovementInfo keeps 1.12's flag bits everywhere in the client; these translate them at the wire (AzerothCore
+// UnitDefines.h MovementFlags).
+namespace {
+constexpr uint32_t kSameBits = 0x000005FFu | MoveFlag::Swimming | MoveFlag::WaterWalking | MoveFlag::SafeFall | MoveFlag::Hover;
+constexpr uint32_t kMoved[][2] = {   // {1.12, 3.3.5a}
+    {MoveFlag::Root, 0x00000800}, {MoveFlag::Jumping, 0x00001000}, {MoveFlag::FallingFar, 0x00002000},
+    {MoveFlag::SplineEnabled, 0x08000000}, {MoveFlag::CanFly, 0x01000000}, {MoveFlag::Flying, 0x02000000},
+    {MoveFlag::OnTransport, 0x00000200}, {MoveFlag::SplineElevation, 0x04000000},
+    {MoveFlag::Ascending, 0x00400000}, {MoveFlag::Descending, 0x00800000},
+};
+}
+
+uint32_t moveFlagsToWotlk(uint32_t f) {
+    uint32_t out = f & kSameBits;
+    for (const auto& p : kMoved) if (f & p[0]) out |= p[1];
+    return out;
+}
+
+uint32_t moveFlagsFromWotlk(uint32_t f) {
+    uint32_t out = f & kSameBits;
+    for (const auto& p : kMoved) if (f & p[1]) out |= p[0];
+    return out;
+}
+
+void writeMovementInfoWotlk(Writer& w, const MovementInfo& m) {
+    w.u32(moveFlagsToWotlk(m.flags));
+    w.u16(0);   // extra flags
+    w.u32(m.time);
+    w.f32(m.x); w.f32(m.y); w.f32(m.z); w.f32(m.o);
+    if (m.flags & MoveFlag::OnTransport) {
+        w.packedGuid(m.transportGuid);
+        w.f32(m.tx); w.f32(m.ty); w.f32(m.tz); w.f32(m.to);
+        w.u32(m.time);
+        w.u8(0xFF);   // no seat
+    }
+    if (m.flags & (MoveFlag::Swimming | MoveFlag::Flying)) w.f32(m.pitch);
+    w.u32(m.fallTime);
+    if (m.flags & MoveFlag::Jumping) {
+        w.f32(m.jumpZSpeed); w.f32(m.jumpSin); w.f32(m.jumpCos); w.f32(m.jumpXYSpeed);
+    }
+    if (m.flags & MoveFlag::SplineElevation) w.f32(m.splineElevation);
+}
+
+bool readMovementInfoWotlk(Reader& r, MovementInfo& m) {
+    m.flags = moveFlagsFromWotlk(r.u32());
+    const uint16_t extra = r.u16();
+    m.time = r.u32();
+    m.x = r.f32(); m.y = r.f32(); m.z = r.f32(); m.o = r.f32();
+    if (m.flags & MoveFlag::OnTransport) {
+        m.transportGuid = r.packedGuid();
+        m.tx = r.f32(); m.ty = r.f32(); m.tz = r.f32(); m.to = r.f32();
+        r.u32();   // transport time
+        r.u8();    // seat
+        if (extra & 0x0400) r.u32();   // interpolated movement: a second time
+    }
+    if ((m.flags & (MoveFlag::Swimming | MoveFlag::Flying)) || (extra & 0x0020)) m.pitch = r.f32();
     m.fallTime = r.u32();
     if (m.flags & MoveFlag::Jumping) {
         m.jumpZSpeed = r.f32(); m.jumpSin = r.f32(); m.jumpCos = r.f32(); m.jumpXYSpeed = r.f32();
@@ -75,6 +146,7 @@ bool readMovementInfo(Reader& r, MovementInfo& m, bool turtleTransport) {
 
 float MoveSpeeds::forFlags(uint32_t f) const {
     if (!(f & MoveFlag::MaskMoving) || (f & MoveFlag::Root)) return 0;
+    if (f & MoveFlag::Flying) return (f & MoveFlag::Backward) ? flightBack : flight;
     // As the server picks it (vMaNGOS MovementAnticheat::GetMoveTypeForMovementInfo): swimming ignores walk mode,
     // on land walk mode wins over backpedalling (walking backwards is walk speed, not run-back speed).
     if (f & MoveFlag::Swimming) return (f & MoveFlag::Backward) ? swimBack : swim;
@@ -149,11 +221,11 @@ void Mover::update(uint32_t dir, float x, float y, float z, float o, uint32_t no
         emit(MoveOp::SetFacing, nowMs);
         return;
     }
-    if (swimming() && std::fabs(m_.pitch - lastSentPitch_) > pitchEpsilon && nowMs - lastSendMs_ >= facingIntervalMs) {
+    if ((swimming() || flying()) && std::fabs(m_.pitch - lastSentPitch_) > pitchEpsilon && nowMs - lastSendMs_ >= facingIntervalMs) {
         emit(MoveOp::SetPitch, nowMs);
         return;
     }
-    bool moving = (m_.flags & MoveFlag::MaskMoving) || airborne() || onTransport() || (swimming() && std::fabs(m_.z - lastSentZ_) > 0.05f);
+    bool moving = (m_.flags & MoveFlag::MaskMoving) || airborne() || onTransport() || ((swimming() || flying()) && std::fabs(m_.z - lastSentZ_) > 0.05f);
     if (moving && nowMs - lastSendMs_ >= heartbeatMs) {
         emit(MoveOp::Heartbeat, nowMs);
         ++heartbeats;
@@ -199,7 +271,7 @@ void Mover::jump(uint32_t nowMs) {
 }
 
 void Mover::fall(uint32_t nowMs) {
-    if (airborne() || rooted() || swimming()) return;
+    if (airborne() || rooted() || swimming() || flying()) return;
     m_.flags |= MoveFlag::Jumping;
     jumpStartMs_ = nowMs;
     m_.jumpZSpeed = 0;   // no upward speed: dropped, not jumped
@@ -282,6 +354,35 @@ void Mover::setFlag(uint32_t flag, bool on) {
     flag &= kStickyFlags;
     if (on) m_.flags |= flag;
     else m_.flags &= ~flag;
+}
+
+void Mover::setCanFly(bool on) {
+    if (on) m_.flags |= MoveFlag::CanFly;
+    else m_.flags &= ~(uint32_t)(MoveFlag::CanFly | MoveFlag::Flying | MoveFlag::Ascending | MoveFlag::Descending);
+}
+
+void Mover::startFly(uint32_t nowMs) {
+    if (flying() || !canFly() || rooted()) return;
+    m_.flags &= ~(uint32_t)(MoveFlag::Jumping | MoveFlag::FallingFar);
+    m_.flags |= MoveFlag::Flying | MoveFlag::Ascending;
+    m_.fallTime = 0;
+    m_.jumpZSpeed = m_.jumpSin = m_.jumpCos = m_.jumpXYSpeed = 0;
+    m_.pitch = 0;
+    emit(MoveOp::StartAscend, nowMs);
+}
+
+void Mover::setAscending(bool on, uint32_t nowMs) {
+    if (!flying() || on == ((m_.flags & MoveFlag::Ascending) != 0)) return;
+    if (on) m_.flags |= MoveFlag::Ascending;
+    else m_.flags &= ~(uint32_t)MoveFlag::Ascending;
+    emit(on ? MoveOp::StartAscend : MoveOp::StopAscend, nowMs);
+}
+
+void Mover::stopFly(uint32_t nowMs) {
+    if (!flying()) return;
+    m_.flags &= ~(uint32_t)(MoveFlag::Flying | MoveFlag::Ascending | MoveFlag::Descending);
+    m_.pitch = 0;
+    emit(MoveOp::Heartbeat, nowMs);
 }
 
 void Mover::setRooted(bool r) {

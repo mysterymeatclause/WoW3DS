@@ -74,6 +74,8 @@ void readItems(Reader& r, std::vector<QuestItemLine>& out, uint32_t max, bool di
     }
 }
 
+}  // namespace
+
 // $N / $B / $G male:female; / $C (class) / $R (race) in quest texts.
 std::string expandText(const std::string& s, const std::string& name) {
     std::string out;
@@ -100,7 +102,6 @@ std::string expandText(const std::string& s, const std::string& name) {
     }
     return out;
 }
-}  // namespace
 
 const char* questMarkGlyph(uint32_t st) {
     switch (st) {
@@ -122,18 +123,27 @@ std::vector<QuestLogEntry> GameSession::questLog() const {
     std::vector<QuestLogEntry> out;
     const WorldObject* me = selfObject();
     if (!me) return out;
-    for (int s = 0; s < kQuestLogSize; ++s) {
-        uint32_t id = me->field((uint16_t)(kQuestLog1 + 3 * s));
+    // 3.3.5a: 25 slots of {id, state, two words of 16-bit counters, timer}
+    const uint16_t first = wotlk_ ? UF::PLAYER_QUEST_LOG_1_1 : kQuestLog1, stride = wotlk_ ? 5 : 3;
+    for (int s = 0; s < questLogCapacity(); ++s) {
+        const uint16_t at = (uint16_t)(first + stride * s);
+        uint32_t id = me->field(at);
         if (!id) continue;
         QuestLogEntry e;
         e.slot = (uint8_t)s;
         e.id = id;
-        uint32_t v = me->field((uint16_t)(kQuestLog1 + 3 * s + 1));
-        for (int k = 0; k < 4; ++k) e.kills[k] = (uint8_t)((v >> (6 * k)) & 0x3F);
-        uint8_t state = (uint8_t)(v >> 24);
+        uint32_t v = me->field((uint16_t)(at + 1));
+        uint8_t state;
+        if (wotlk_) {
+            state = (uint8_t)v;
+            for (int k = 0; k < 4; ++k) e.kills[k] = (uint16_t)(me->field((uint16_t)(at + 2 + k / 2)) >> (16 * (k % 2)));
+        } else {
+            for (int k = 0; k < 4; ++k) e.kills[k] = (uint16_t)((v >> (6 * k)) & 0x3F);
+            state = (uint8_t)(v >> 24);
+        }
         e.complete = (state & 1) != 0;
         e.failed = (state & 2) != 0;
-        e.timer = me->field((uint16_t)(kQuestLog1 + 3 * s + 2));
+        e.timer = me->field((uint16_t)(at + stride - 1));
         out.push_back(e);
     }
     return out;
@@ -193,8 +203,7 @@ std::vector<std::string> GameSession::questProgressKnown(const QuestLogEntry& e)
             out.push_back(what + ": " + std::to_string(have) + "/" + std::to_string(o.count));
         }
     }
-    for (int k = 0; k < 4; ++k) {
-        const QuestInfo::Objective& o = q->obj[k];
+    for (const QuestInfo::Objective& o : q->obj) {
         if (o.item && o.itemCount) {
             uint32_t have = std::min<uint32_t>(countItem(inv, o.item), o.itemCount);
             const ItemInfo* ii = itemInfoIfKnown(o.item);
@@ -214,7 +223,7 @@ std::string GameSession::questTitleKnown(uint32_t id) const {
 }
 
 void GameSession::abandonQuest(uint8_t slot, uint32_t nowMs) {
-    if (slot >= kQuestLogSize) return;
+    if (slot >= questLogCapacity()) return;
     Writer w;
     w.u8(slot);
     send(CMSG_QUESTLOG_REMOVE_QUEST, w.b, nowMs);
@@ -240,6 +249,11 @@ void GameSession::chooseQuest(uint64_t npc, const GossipQuest& q, uint32_t nowMs
 
 void GameSession::acceptQuest(uint32_t nowMs) {
     if (questDialog.kind != QuestDialog::Kind::Details) return;
+    // 3.3.5a: a quest the server adds by itself when its details are asked for (the auto-accept flag) is in the log
+    // already: asking again only gets "You are already on that quest."
+    for (const QuestLogEntry& e : questLog())
+        if (e.id == questDialog.quest) { closeQuestDialog(nowMs); return; }
+    acceptedMs_ = nowMs;
     Writer w;
     w.u64(questDialog.npc);
     w.u32(questDialog.quest);
@@ -341,7 +355,7 @@ void GameSession::updateQuests(uint32_t nowMs) {
         for (auto it = pendingItemLines_.begin(); it != pendingItemLines_.end();) {
             uint32_t have = countItem(inv, it->item);
             if (have == it->before && nowMs - it->ms < 1500) { ++it; continue; }
-            if (it->need) notice(itemName(it->item) + ": " + std::to_string(std::min(have, it->need)) + "/" + std::to_string(it->need), nowMs);
+            if (it->need && !(wotlk_ && have == it->before)) notice(itemName(it->item) + ": " + std::to_string(std::min(have, it->need)) + "/" + std::to_string(it->need), nowMs);
             it = pendingItemLines_.erase(it);
         }
     }
@@ -472,6 +486,8 @@ bool GameSession::handleQuests(uint16_t op, const Bytes& data, uint32_t nowMs) {
             uint32_t why = r.u32();
             if (r.bad) return true;
             lastQuestInvalid = why;
+            // (the same, when the log's update had not arrived yet as Accept was pressed: we are on it, which is what was asked)
+            if (wotlk_ && why == 13 && acceptedMs_ && nowMs - acceptedMs_ < 3000) return true;
             fail(invalidText(why), nowMs);
             return true;
         }

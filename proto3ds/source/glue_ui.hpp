@@ -14,8 +14,9 @@
 #include "client.hpp"
 #include "glue_data.hpp"
 #include "hud.hpp"
+#include "saved_logins.hpp"
 
-enum class GlueScreen : uint8_t { Login, RealmList, CharSelect, CharCreate };
+enum class GlueScreen : uint8_t { Login, RealmList, CharSelect, CharCreate, Saved };
 
 enum class GlueAction : uint8_t {
     None,
@@ -24,6 +25,7 @@ enum class GlueAction : uint8_t {
     RealmAccept, RealmCancel,                                                               // realm list
     EnterWorld, CreateNew, DeleteCharacter, ChangeRealm, Back, Explore,                    // character list
     EditName, CreateAccept, CreateBack,                                                     // creation
+    OpenSaved, SavedUse, SavedDelete, SavedAdd, SavedBack,                                  // saved logins
 };
 
 // What the screens show; login.cpp fills it every frame.
@@ -33,12 +35,14 @@ struct GlueModel {
     bool havePassword = false;
     int protocol = 3;
     bool turtle = false;   // 6.58
+    bool wotlk = false;    // 3.3.5a
     bool forever = false;  // WoW: Forever 1.60.1
     bool packetLog = false;
     std::string wait;              // non-empty: a "Connecting..." dialog over the screen (Cancel unless waitFixed)
     bool waitFixed = false;        // cannot be cancelled (entering the world, creating a character)
     std::string message;           // non-empty: a dialog with Okay
     const std::vector<w3n::Realm>* realms = nullptr;
+    const std::vector<SavedLogin>* saved = nullptr;   // servers and account names, most recent first
     std::string realmName;
     const std::vector<w3n::Character>* chars = nullptr;
     const glue::Texts* texts = nullptr;
@@ -72,6 +76,8 @@ public:
 
     // selections, read by login.cpp
     int realm = 0, character = 0;
+    int saved = 0;                 // the chosen row of the saved logins
+    void focusLoginNext() { loginFocus_ = true; }   // the login screen opens with "Login" chosen (a login was picked)
     GlueCreate create;
     float modelYaw = 0;            // radians added to the character's facing (L / R)
     // Creation starts from this race / sex with the first class it may be and a random look.
@@ -93,7 +99,7 @@ private:
         bool focusable;
     };
     enum WidgetKind : uint8_t { kButton = 0, kField, kRace, kSex, kClass, kLook, kRealmRow, kCharRow, kTab, kScrollUp,
-                                kScrollDown };
+                                kScrollDown, kSavedRow };
     void addTop(int x, int y, int w, int h, GlueAction a, int arg, uint8_t kind, bool focusable = true) {
         top_.push_back({x, y, w, h, a, arg, kind, focusable});
     }
@@ -125,12 +131,15 @@ private:
     void bottomRealms(HudList& l, const GlueModel& m);
     void bottomChars(HudList& l, const GlueModel& m);
     void bottomCreate(HudList& l, const GlueModel& m);
+    void topSaved(HudList& l, const GlueModel& m);
+    void bottomSaved(HudList& l, const GlueModel& m);
 
     std::vector<Widget> top_, bottom_;
     GlueScreen screen_ = GlueScreen::Login;
     bool screenSeen_ = false;
     int focus_ = -1;
     bool confirmDelete_ = false;
+    bool loginFocus_ = false;
     int infoTab_ = 0;              // creation, touch screen: 0 race, 1 class
     int infoScroll_ = 0, infoHeight_ = 0;
     int listScroll_ = 0;           // realm / character list on the touch screen

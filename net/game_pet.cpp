@@ -94,13 +94,15 @@ int GameSession::petHappiness() const {
 
 int GameSession::petLoyalty() const {
     const WorldObject* o = petObject();
-    if (!o || o->field((uint16_t)(UF::UNIT_MAXPOWER1 + 4)) == 0) return 0;
+    if (wotlk_ || !o || o->field((uint16_t)(UF::UNIT_MAXPOWER1 + 4)) == 0) return 0;   // (3.3.5a pets have no loyalty)
     return (int)((o->field(UF::UNIT_BYTES_1) >> 8) & 0xFF);
 }
 
 bool GameSession::petCanRename() const {
     const WorldObject* o = petObject();
-    return o && (o->field(UF::UNIT_FLAGS) & kUnitFlagPetRename) != 0;
+    if (!o) return false;
+    if (wotlk_) return (o->field(UF::UNIT_FIELD_BYTES_2) & 0x00010000u) != 0;   // byte 2: may be renamed
+    return (o->field(UF::UNIT_FLAGS) & kUnitFlagPetRename) != 0;
 }
 
 bool GameSession::petCanDismissHunter() const {
@@ -358,7 +360,7 @@ void GameSession::updatePet(uint32_t nowMs) {
     const int mood = o && pet.active ? petHappiness() : 0;
     if (mood == 1 && (petMoodSeen_ != 1 || nowMs - petMoodWarnMs_ > 90000)) {
         petMoodWarnMs_ = nowMs ? nowMs : 1;
-        fail(petLoyalty() <= 1 ? "Your pet is unhappy and will run away! Feed it (Feed Pet)." : "Your pet is unhappy: feed it (Feed Pet).", nowMs);
+        fail(!wotlk_ && petLoyalty() <= 1 ? "Your pet is unhappy and will run away! Feed it (Feed Pet)." : "Your pet is unhappy: feed it (Feed Pet).", nowMs);
     }
     if (mood) petMoodSeen_ = mood;
     if (o && pet.active) {

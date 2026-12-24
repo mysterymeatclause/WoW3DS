@@ -21,12 +21,19 @@ std::string lower(std::string s) {
     return s;
 }
 
+// 3.3.5a: the base archives are layered too - common < common-2 < expansion < lichking (the same names with the locale
+// prefix in Data/<locale>/) - and then patch, patch-2, patch-3. 1.12's base archives have disjoint contents and rank 0.
 // Vanilla load order: base archives < patch.MPQ < patch-2.MPQ < patch-3.MPQ ...
 // (private servers add patch-4..patch-Z). Locale archives in Data/<locale>/
 // rank just above the base ones of the same kind.
 int mpqPriority(const fs::path& p, bool inLocaleDir) {
     std::string n = lower(p.filename().string());
     int pr = inLocaleDir ? 1 : 0;
+    auto has = [&](const char* prefix) { return n.rfind(prefix, 0) == 0; };
+    if (has("lichking")) pr += 40;
+    else if (has("expansion")) pr += 30;
+    else if (has("common-2")) pr += 20;
+    else if (has("common")) pr += 10;
     if (n.rfind("patch", 0) == 0) {
         // "patch.mpq" -> 1, "patch-2.mpq" -> 2, "patch-a.mpq" -> 'a', "patch-enus.mpq" -> 1
         int level = 1, sub = 0;

@@ -14,6 +14,11 @@
 #include <unordered_set>
 #include <vector>
 
+#include <map>
+#include "features.hpp"
+#include "meter.hpp"
+#include "rp.hpp"
+#include <array>
 #include "client.hpp"
 #include "factions.hpp"
 #include "objects.hpp"
@@ -58,7 +63,7 @@ struct MeleeHit {
     bool crit() const { return (hitInfo & 0x80) != 0; }
 };
 
-struct LootSlot { uint8_t slot; uint32_t itemId, count; };
+struct LootSlot { uint8_t slot; uint32_t itemId, count; bool master = false; };   // master: for the master looter to hand out
 
 // ---------------------------------------------------------------- spells (stage 5.8)
 // Spell names: optional text file written by w3dconv (one "id<TAB>name<TAB>rank" line per spell);
@@ -106,6 +111,14 @@ public:
     // "Fishing Lure +25", "Sharpened +3" ...); empty when the converter did not know it.
     std::string enchantName(uint32_t id) const { auto it = enchant_.find(id); return it == enchant_.end() ? std::string() : it->second; }
     void addEnchant(uint32_t id, const std::string& name) { enchant_[id] = name; }
+    // 3.3.5a gems and glyphs ("@gem prop enchant", "@glyph prop spell minor", "@glyphitem spell prop")
+    struct Glyph { uint32_t spell = 0; bool minor = false; };
+    void addGem(uint32_t prop, uint32_t enchant) { gem_[prop] = enchant; }
+    void addGlyph(uint32_t prop, const Glyph& g) { glyph_[prop] = g; }
+    void addGlyphItem(uint32_t spell, uint32_t prop) { glyphItem_[spell] = prop; }
+    std::string gemText(uint32_t prop) const { auto it = gem_.find(prop); return it == gem_.end() ? std::string() : enchantName(it->second); }
+    const Glyph* glyph(uint32_t prop) const { auto it = glyph_.find(prop); return it == glyph_.end() ? nullptr : &it->second; }
+    uint32_t glyphOfItemSpell(uint32_t spell) const { auto it = glyphItem_.find(spell); return it == glyphItem_.end() ? 0 : it->second; }
     size_t enchantCount() const { return enchant_.size(); }
     // UI stage 12: the cooldowns of Spell.dbc (spells.txt "@cd id recovery category categoryRecovery onEvent", ms). The
     // 1.12 server does not send them for ordinary casts: the client starts them itself when its cast goes off.
@@ -121,6 +134,10 @@ public:
     uint32_t castMs(uint32_t id) const { auto it = castMs_.find(id); return it == castMs_.end() ? 0 : it->second; }
     void addCastMs(uint32_t id, uint32_t ms) { castMs_[id] = ms; }
     size_t castMsCount() const { return castMs_.size(); }
+    // 3.3.5a: the animations its SpellVisual names (spells.txt "@anim id precast cast", AnimationData ids; 0 = the usual)
+    uint16_t precastAnim(uint32_t id) const { auto it = anim_.find(id); return it == anim_.end() ? 0 : (uint16_t)(it->second & 0xFFFF); }
+    uint16_t castAnim(uint32_t id) const { auto it = anim_.find(id); return it == anim_.end() ? 0 : (uint16_t)(it->second >> 16); }
+    void addAnim(uint32_t id, uint16_t pre, uint16_t cast) { anim_[id] = pre | (uint32_t)cast << 16; }
     // 6.87: how a spell takes part in auto-attack (spells.txt "@combat id kind", Spell.dbc DmgClass / Attributes):
     // kCombatMelee - a melee ability at an enemy: the original client starts auto-attack with it (Sinister Strike,
     // Heroic Strike, Hamstring ...); kCombatRanged - fired with the ranged weapon (Auto Shot, Shoot, Arcane Shot ...: the
@@ -144,7 +161,9 @@ public:
     // teaches (spells.txt names it after that one) does
     std::vector<uint32_t> sameNamed(uint32_t id) const;
     // WoWVita: the cost of a spell (spells.txt "@cost id power amount perLevel"; power 0 mana, 1 rage in tenths, 2 focus, 3 energy)
-    struct Cost { uint8_t power = 0; uint32_t amount = 0, perLevel = 0; };
+    // 3.3.5a: percent: of the base mana ("@costpct"); rune: blood, unholy, frost ("@rune", death knights)
+    struct Cost { uint8_t power = 0; uint32_t amount = 0, perLevel = 0; uint8_t percent = 0, rune[3] = {0, 0, 0}; };
+    Cost& costRef(uint32_t id) { return cost_[id]; }
     const Cost* cost(uint32_t id) const { auto it = cost_.find(id); return it == cost_.end() ? nullptr : &it->second; }
     void addCost(uint32_t id, const Cost& c) { cost_[id] = c; }
     size_t costCount() const { return cost_.size(); }
@@ -155,6 +174,7 @@ private:
     std::unordered_set<uint32_t> hidden_;
     std::unordered_map<uint32_t, Range> range_;
     std::unordered_map<uint32_t, uint8_t> combat_;
+    std::unordered_map<uint32_t, uint32_t> anim_;
     std::unordered_map<uint32_t, uint8_t> school_;
     std::unordered_map<uint32_t, uint32_t> castMs_;
     std::unordered_map<uint32_t, std::pair<std::string, std::string>> names_;
@@ -163,6 +183,8 @@ private:
     std::unordered_set<uint32_t> friend_;
     std::unordered_map<uint32_t, ItemTarget> itemTarget_;
     std::unordered_map<uint32_t, std::string> enchant_;
+    std::unordered_map<uint32_t, uint32_t> gem_, glyphItem_;
+    std::unordered_map<uint32_t, Glyph> glyph_;
     std::unordered_map<uint32_t, Cooldown> cd_;
 };
 
@@ -207,6 +229,11 @@ struct ItemInfo {
     bool readable() const { return pageText != 0; }
     bool openable() const { return (flags & 0x4) != 0 || lockId != 0; }   // ITEM_FLAG_LOOTABLE / locked: "Right click to open"
     bool missing = false;               // the server does not know the entry
+    // 3.3.5a: sockets (colour 1 meta, 2 red, 4 yellow, 8 blue), the bonus for matching them, and for a gem its GemProperties
+    uint8_t socketColor[3] = {0, 0, 0};
+    uint32_t socketBonus = 0, gemProps = 0;
+    bool socketed() const { return socketColor[0] || socketColor[1] || socketColor[2]; }
+    bool gem() const { return cls == 3 && gemProps != 0; }
     bool usable() const;                // has an on-use spell (food, potions, hearthstone ...)
     bool equippable() const { return inventoryType != 0; }   // bags (18) go into the bag slots
 };
@@ -334,7 +361,7 @@ struct QuestInfo {
     uint32_t sourceItem = 0, rewardSpell = 0;
     std::string title, objectives, details, endText;
     struct Objective { uint32_t creatureOrGo = 0, count = 0, item = 0, itemCount = 0; std::string text; };
-    Objective obj[4];
+    Objective obj[6];                   // 1.12 uses four; 3.3.5a can want six items
     uint32_t rewardItem[4] = {0, 0, 0, 0}, rewardCount[4] = {0, 0, 0, 0};
     uint32_t choiceItem[6] = {0, 0, 0, 0, 0, 0}, choiceCount[6] = {0, 0, 0, 0, 0, 0};
 };
@@ -342,11 +369,12 @@ struct QuestInfo {
 struct QuestLogEntry {
     uint8_t slot = 0;
     uint32_t id = 0;
-    uint8_t kills[4] = {0, 0, 0, 0};
+    uint16_t kills[4] = {0, 0, 0, 0};
     bool complete = false, failed = false;
     uint32_t timer = 0;
 };
 constexpr int kQuestLogSize = 20;
+constexpr int kQuestLogSizeWotlk = 25;
 
 // ---------------------------------------------------------------- party (stage 5.17)
 // SMSG_GROUP_LIST (vMaNGOS WorldPackets::Group::GroupList) lists the others; SMSG_PARTY_MEMBER_STATS(_FULL)
@@ -367,7 +395,51 @@ struct Party {
     bool inGroup = false, raid = false;
     uint64_t leader = 0;
     std::vector<PartyMember> members;   // without us
+    // 3.3.5a
+    uint8_t ownSubgroup = 0, lootMethod = 0, lootThreshold = 2;
+    bool ownAssistant = false;
+    uint64_t masterLooter = 0;
 };
+struct ReadyCheck {
+    bool active = false, mine = false, answerPending = false;
+    uint64_t by = 0;
+    uint32_t startMs = 0;
+    std::map<uint64_t, uint8_t> answers;   // who -> ready (heard by the leader and the assistants)
+};
+struct Summon { bool active = false; uint64_t by = 0; uint32_t zone = 0, untilMs = 0; };
+struct RaidListing {   // somebody listed in the raid browser
+    uint64_t guid = 0, group = 0;
+    uint8_t level = 0, cls = 0, race = 0, roles = 0, talents[3] = {0, 0, 0};
+    uint32_t itemLevel = 0, area = 0;
+    bool lookingForMore = false;            // leads a group that wants members
+    std::string comment;
+};
+struct RaidBrowser {
+    bool listed = false, answered = false;
+    std::vector<uint32_t> listedFor;        // dungeon entries we are listed for
+    uint32_t searching = 0;                 // the dungeon entry being browsed, 0 none
+    std::map<uint64_t, RaidListing> found;
+    std::string comment;
+};
+const char* raidMarkName(int icon);      // "Star" .. "Skull"
+struct Lockout { uint32_t map = 0, difficulty = 0; uint64_t instance = 0, resetsAtMs = 0; bool extended = false; };
+// A saved equipment set (the server keeps up to 10 per character). items: the 19 equipment slots, 0 = empty, 1 = leave alone.
+struct EquipSet {
+    uint64_t guid = 0;           // 0 until the server answers a new one
+    uint32_t index = 0;          // 0..9
+    std::string name, icon;
+    std::array<uint64_t, 19> items{};
+};
+struct InspectedAchievements {
+    uint64_t guid = 0;
+    bool answered = false;
+    std::map<uint32_t, uint32_t> achieved;   // id -> packed time
+    std::map<uint32_t, uint64_t> criteria;
+};
+enum class GuildCmd { Promote, Demote, Remove, Leader, Motd, PublicNote, OfficerNote };
+const char* raidDifficultyName(int difficulty);   // "10 players" .. "25 heroic"
+std::string instanceMapName(uint32_t map);
+const char* lootMethodName(int method);  // "Free for all" .. "Need before greed"
 
 // ---------------------------------------------------------------- pets (UI stage 13: hunter and warlock pets)
 // SMSG_PET_SPELLS (vMaNGOS Player::PetSpellInitialize): u64 guid (0 = no pet any more), u32 duration, u8 react state,
@@ -435,20 +507,98 @@ struct GuildState {
     uint32_t rosterMs = 0;
 };
 
+// ---------------------------------------------------------------- 3.3.5a guild bank (game_gbank.cpp)
+struct GuildBankItem { uint8_t slot = 0; uint32_t entry = 0, count = 0, enchant = 0; };
+struct GuildBankTab {
+    std::string name, icon;
+    std::vector<GuildBankItem> items;   // occupied slots (0..97), in order
+    bool loaded = false;
+};
+struct GuildBankLogLine { uint8_t type = 0, otherTab = 0; uint64_t who = 0; uint32_t item = 0, count = 0, money = 0, secondsAgo = 0; };
+struct GuildBankWindow {
+    bool open = false;
+    uint64_t object = 0;
+    uint64_t money = 0;
+    uint8_t tab = 0;
+    std::vector<GuildBankTab> tabs;     // the bought ones
+    int32_t slotsLeft = -1;             // item withdrawals left today in this tab (-1 = no limit)
+    uint32_t rankFlags = 0, goldPerDay = 0, moneyLeft = 0;
+    bool moneyLeftKnown = false;
+    std::array<uint32_t, 6> tabFlags{};
+    std::vector<GuildBankLogLine> log;  // newest first
+    uint8_t logTab = 0;
+    bool logAnswered = false;
+};
+uint32_t guildBankTabPrice(int tab);
+
+// ---------------------------------------------------------------- 3.3.5a arena teams (game_arena.cpp)
+struct ArenaMember {
+    uint64_t guid = 0;
+    std::string name;
+    bool online = false, captain = false;
+    uint8_t level = 0, cls = 0;
+    uint32_t week = 0, weekWon = 0, season = 0, seasonWon = 0, rating = 0;
+};
+struct ArenaTeam {
+    uint32_t id = 0, size = 0, rating = 0, week = 0, weekWon = 0, season = 0, seasonWon = 0, rank = 0;
+    std::string name;
+    std::vector<ArenaMember> members;
+    bool rosterSeen = false;
+};
+enum class ArenaCmd : uint8_t { Invite, Remove, Captain, Leave, Disband };
+
+// ---------------------------------------------------------------- 3.3.5a barber shop (game_style.cpp)
+struct BarberShop {
+    bool open = false;
+    uint8_t was[4] = {0, 0, 0, 0};   // hair style, hair colour, facial hair, skin when we sat down (the data values)
+    uint8_t now[4] = {0, 0, 0, 0};   // what is being tried on
+    uint32_t race = 0, sex = 0;
+    uint32_t helm = 0;                // the helmet, taken off for the mirror (our copy of the field only)
+    float seat[2] = {0, 0};           // where we sat: walking off closes the shop
+    bool seated = false;              // the seat position is known (the server moves us into the chair first)
+    uint32_t openedMs = 0;
+};
+
+// ---------------------------------------------------------------- 3.3.5a calendar (game_calendar.cpp)
+struct CalendarDate { int year = 2000, month = 1, day = 1, weekday = 0, hour = 0, minute = 0; };
+CalendarDate calendarDate(uint32_t packed);
+uint32_t calendarPacked(uint32_t today, int daysAhead, int hour, int minute);
+const char* calendarTypeName(uint8_t type);
+const char* calendarStatusName(uint8_t status);
+struct CalendarEntry { uint64_t id = 0, creator = 0; std::string title; uint8_t type = 0; uint32_t when = 0, flags = 0; };
+struct CalendarGuest { uint64_t guid = 0, invite = 0; uint8_t level = 0, status = 0, rank = 0; std::string note; };
+struct CalendarEventView {
+    uint64_t id = 0, creator = 0;
+    std::string title, description;
+    uint8_t type = 0;
+    uint32_t when = 0, flags = 0;
+    std::vector<CalendarGuest> guests;
+};
+struct CalendarState {
+    bool listSeen = false;
+    uint32_t today = 0;                  // the server's clock, packed
+    std::vector<CalendarEntry> events;   // by time
+    uint64_t wanted = 0;                 // the event asked for
+    CalendarEventView view;
+};
+
 // ---------------------------------------------------------------- bank, flights, mail, auctions, trade (UI stage 6)
 // Bank slots of the character (bag 255): 39..62 items, 63..68 bank bags (their contents use the slot as bag).
-constexpr uint8_t kSlotBankFirst = 39, kSlotBankEnd = 63, kSlotBankBagFirst = 63, kSlotBankBagEnd = 69;
+constexpr uint8_t kSlotBankFirst = 39;   // where the bank and its bags end differs by version: UF::BANK_ITEM_END, BANK_BAG_END
 struct BankWindow { bool open = false; uint64_t npc = 0; };
 struct TaxiWindow {
     bool open = false;
     uint64_t npc = 0;
     uint32_t current = 0;               // the node we are at
-    uint32_t mask[8] = {0, 0, 0, 0, 0, 0, 0, 0};   // known nodes (bit = node id)
+    static constexpr uint32_t kWords = 14;   // 1.12 sends 8 words of the mask, 3.3.5a 14
+    uint32_t mask[kWords] = {};          // known nodes (bit = node id)
     // TaxiNodes.dbc id n is bit n-1 of the mask (vMaNGOS PlayerTaxi::IsTaximaskNodeKnown: (nodeidx - 1) / 32, 1 << ((nodeidx - 1) % 32)).
     // Reading bit n showed the NEXT node's state: a level 1 orc, who knows only Orgrimmar (23), was offered the Crossroads (24)... and
     // the flight to Crossroads (25) only when 24 was known.
-    bool known(uint32_t node) const { return node >= 1 && node <= 256 && ((mask[(node - 1) / 32] >> ((node - 1) % 32)) & 1); }
+    bool known(uint32_t node) const { return node >= 1 && node <= kWords * 32 && ((mask[(node - 1) / 32] >> ((node - 1) % 32)) & 1); }
 };
+// 3.3.5a: one letter carries up to 12 items; MailEntry::item shows the first still in it
+struct MailAttachment { uint32_t low = 0, entry = 0, count = 0; };
 // SMSG_MAIL_LIST_RESULT (vMaNGOS WorldSession::HandleGetMailList, 1.12: one item per letter).
 struct MailEntry {
     uint32_t id = 0;
@@ -459,6 +609,8 @@ struct MailEntry {
     uint32_t textId = 0, stationery = 0;
     uint32_t item = 0, itemCount = 0, money = 0, cod = 0, flags = 0;
     float expireDays = 0;
+    std::vector<MailAttachment> attached;                                // 3.3.5a
+    uint32_t templateId = 0, auctionItem = 0, auctionResponse = 0;       // 3.3.5a
     bool read() const { return (flags & 1) != 0; }
 };
 struct MailWindow {
@@ -527,6 +679,10 @@ struct ResurrectOffer { bool active = false; uint64_t from = 0; std::string name
 constexpr uint32_t kSpellAttack = 6603;           // "Attack": toggles auto-attack, never sent as a cast
 constexpr uint32_t kGlobalCooldownMs = 1500;
 
+// Spells of the client's "Not Displayed" skill line that are not flagged hidden themselves (Honorless Target, Summon
+// Friend): never in the spellbook or the default bar. Their buff icons still show.
+inline bool notInBook(uint32_t spell) { return spell == 2479 || spell == 45927; }
+
 // 7.13: a spell that is a swing with the weapon in hand (Attack, Auto Shot / Shoot / Throw): its action-bar icon is the
 // weapon's, not the generic picture of the spell. which: 0 = main hand, 1 = the ranged slot.
 bool weaponSwingSpell(const SpellNames& names, uint32_t spell, int* which = nullptr);
@@ -557,6 +713,9 @@ Vocal vocalForLootError(uint8_t error);
 struct UiError { std::string text; uint32_t ms = 0; bool info = false; };   // info: a yellow line (quest progress ...), else red
 // Experience gained (SMSG_LOG_XPGAIN): shown at the top of the screen as it comes.
 struct XpGain { uint32_t xp = 0, ms = 0; bool kill = false; };
+
+// $N / $B / $G male:female; / $C / $R in quest and mail texts (game_quests.cpp).
+std::string expandText(const std::string& s, const std::string& name);
 
 class GameSession {
 public:
@@ -666,6 +825,8 @@ public:
     // of yaw (mostly ahead, then near). softInteract: what the interact button would use right now - a lootable
     // corpse (5 yd) or an NPC with functions (5.5 yd; a ghost only sees spirit healers); verb "Loot" / "Talk".
     bool enemyLike(const WorldObject& o) const;
+    // 3.3.5a: a trigger (invisible model) or a unit flagged not selectable - not listed, not dotted, not targetable
+    bool hiddenUnit(const WorldObject& o) const;
     uint64_t softEnemy(const float pos[3], float yaw, float range, float halfAngle, uint32_t nowMs) const;
     uint64_t softInteract(const float pos[3], float yaw, uint32_t nowMs, const char** verb = nullptr) const;
     bool inCombat() const;                             // UNIT_FLAG_IN_COMBAT on us, or auto-attack on
@@ -905,6 +1066,33 @@ public:
     bool castSpellAt(uint32_t spell, const float pos[3], uint32_t nowMs);
     // Own power for the bar: type from UNIT_BYTES_0 byte 3 (0 mana, 1 rage, 2 focus, 3 energy); rage is x10 on the wire.
     struct Power { uint8_t type; uint32_t cur, max; };
+    // ---- vehicles (3.3.5a, game_vehicle.cpp)
+    uint64_t vehicle() const { return vehicle_; }        // what we are aboard (0: on our own feet)
+    uint64_t driving() const { return moverGuid_; }      // the unit our movement steers instead of us (0: ourselves)
+    uint64_t moverId() const { return moverGuid_ ? moverGuid_ : self_; }
+    void leaveVehicle(uint32_t nowMs);
+    void changeSeat(int dir, uint32_t nowMs);
+    int vehicleRange = 30;                               // yards ahead a shot without a target lands
+    bool vehicleCast(uint32_t spell, uint32_t nowMs);    // a button of the vehicle's bar
+    void vehicleTick(uint32_t nowMs);                    // once a frame: the exit spline ends the ride
+    // ---- gems and glyphs (3.3.5a, game_gems.cpp)
+    bool socketGems(uint64_t item, const uint64_t gems[3], uint32_t nowMs);   // 0: leave that socket as it is
+    static bool glyphSlotMinor(int slot) { return slot == 1 || slot == 2 || slot == 4; }
+    bool glyphSlotOpen(int slot) const;
+    uint32_t glyphIn(int slot) const;                    // GlyphProperties id, 0: empty
+    bool useGlyph(const InvItem& it, int slot, uint32_t nowMs);
+    void removeGlyph(int slot, uint32_t nowMs);
+    std::string mailSenderName(const MailEntry& m, uint32_t nowMs);   // of a creature's letter; "" until answered
+    // ---- combo points (3.3.5a, rogues and cat druids; a vehicle's too): they sit on one target
+    uint8_t comboPointsOn(uint64_t guid) const { return guid && guid == comboTarget_ ? comboPoints_ : 0; }
+    // ---- death knight runes (3.3.5a): six, types 0 blood, 1 unholy, 2 frost, 3 death
+    static constexpr uint32_t kRuneCooldownMs = 10000;
+    bool deathKnight() const;
+    uint8_t runeType(int i) const { return runes_[i].type; }
+    uint32_t runeLeftMs(int i, uint32_t nowMs) const {
+        const int32_t left = (int32_t)(runes_[i].readyMs - nowMs);
+        return runes_[i].readyMs && left > 0 && left <= (int32_t)kRuneCooldownMs ? (uint32_t)left : 0;
+    }
     Power selfPower() const;
     // ---- auras (stage 5.16)
     std::vector<AuraView> auras(const WorldObject& o, uint32_t nowMs) const;   // buffs first, then debuffs
@@ -959,6 +1147,7 @@ public:
     void abandonQuest(uint8_t slot, uint32_t nowMs);    // CMSG_QUESTLOG_REMOVE_QUEST
     uint32_t questsAccepted = 0, questsCompleted = 0, questQueries = 0, questUpdates = 0;
     uint32_t lastQuestInvalid = 0xFFFFFFFFu;
+    uint32_t acceptedMs_ = 0;   // when Accept was last sent
 
     // ---- liquids and fishing (stage 5.26)
     MirrorTimer mirror[kMirrorTimers];
@@ -984,6 +1173,53 @@ public:
     void promoteLeader(uint64_t guid, uint32_t nowMs); // CMSG_GROUP_SET_LEADER
     bool isLeader() const { return party.inGroup && party.leader == self_; }
     bool inParty(uint64_t guid) const;
+    // ---- 3.3.5a raids, loot rules, summons, raid browser (game_raid.cpp)
+    ReadyCheck readyCheck;
+    std::array<uint64_t, 8> raidMarks{};
+    Summon summon;
+    RaidBrowser raidBrowser;
+    std::vector<uint64_t> masterCandidates;            // who can be given the loot (SMSG_LOOT_MASTER_LIST)
+    bool canLead() const;                              // party leader or raid assistant
+    void convertToRaid(uint32_t nowMs);
+    void setSubgroup(const std::string& name, uint8_t group, uint32_t nowMs);
+    void setAssistant(uint64_t guid, bool on, uint32_t nowMs);
+    void setLootMethod(uint8_t method, uint64_t master, uint8_t threshold, uint32_t nowMs);
+    void giveMasterLoot(size_t index, uint64_t target, uint32_t nowMs);
+    void startReadyCheck(uint32_t nowMs);
+    void answerReadyCheck(bool ready, uint32_t nowMs);
+    void setRaidMark(int icon, uint64_t guid, uint32_t nowMs);   // icon -1: clear the unit's mark
+    int markOf(uint64_t guid) const;                   // -1: none
+    void answerSummon(bool accept, uint32_t nowMs);
+    void voteKick(uint64_t guid, const std::string& reason, uint32_t nowMs);
+    void raidSearch(uint32_t entry, uint32_t nowMs);
+    void raidSearchStop(uint32_t nowMs);
+    void raidComment(const std::string& text, uint32_t nowMs);
+    void updateRaid(uint32_t nowMs);                   // ready check and summon run out
+
+    // ---- 3.3.5a odds and ends (game_extras.cpp)
+    uint8_t dungeonDifficulty = 0, raidDifficulty = 0;
+    bool difficultyKnown = false;                      // the login's own messages are not news
+    std::vector<Lockout> lockouts;
+    bool lockoutsKnown = false;
+    InspectedAchievements inspectedAch;
+    std::vector<EquipSet> equipSets;                   // sorted by index
+    void saveEquipSet(int index, const std::string& name, uint32_t nowMs);   // what is worn now; index -1 = a new set
+    void useEquipSet(uint32_t index, uint32_t nowMs);
+    void deleteEquipSet(uint32_t index, uint32_t nowMs);
+    bool wearingSet(const EquipSet& s) const;
+    void setDungeonDifficulty(uint8_t difficulty, uint32_t nowMs);
+    void setRaidDifficulty(uint8_t difficulty, uint32_t nowMs);
+    void requestRaidInfo(uint32_t nowMs);
+    uint32_t selfResSpell() const;                     // a soulstone or Reincarnation that can be used now
+    void selfResurrect(uint32_t nowMs);
+    void showHelm(bool on, uint32_t nowMs);
+    void showCloak(bool on, uint32_t nowMs);
+    void guildCommand(GuildCmd cmd, const std::string& name, const std::string& text, uint32_t nowMs);
+    uint8_t talentSpecs = 1, activeSpec = 0;
+    void switchSpec(uint32_t nowMs);
+    void inspectAchievements(uint64_t guid, uint32_t nowMs);
+    uint32_t inspectedPoints() const;
+
     // A member's health etc.: from its object when it is in range, else from the party stats.
     PartyMember memberView(const PartyMember& m) const;
     uint32_t partyLists = 0, partyStats = 0;
@@ -1027,6 +1263,52 @@ public:
     void updateGuildNames(uint32_t nowMs);               // asks the server for the guilds of players in view
 
     // ---- bank (UI stage 6)
+    GuildBankWindow guildBank;
+    void openGuildBank(uint64_t object, uint32_t nowMs);
+    void closeGuildBank() { guildBank = GuildBankWindow(); }
+    void guildBankShowTab(uint8_t tab, uint32_t nowMs);
+    void guildBankDeposit(const InvItem& it, uint32_t nowMs);
+    void guildBankWithdraw(uint8_t slot, uint32_t nowMs);
+    void guildBankMoney(uint32_t copper, bool deposit, uint32_t nowMs);
+    void guildBankBuyTab(uint32_t nowMs);
+    void guildBankRenameTab(uint8_t tab, const std::string& name, uint32_t nowMs);
+    void guildBankQueryLog(uint8_t tab, uint32_t nowMs);
+    void guildBankEvent(uint8_t event, const std::vector<std::string>& args, uint32_t nowMs);
+    std::map<uint32_t, ArenaTeam> arenaTeams;          // by team id
+    std::string arenaInviteFrom, arenaInviteName;
+    uint32_t arenaTeamField(int slot, int field) const;   // our own fields: 0 id, 2 captain (0), 6 personal rating
+    const ArenaTeam* arenaTeam(int slot) const;        // slot 0 2v2, 1 3v3, 2 5v5
+    uint32_t honorPoints() const;
+    uint32_t arenaPoints() const;
+    void arenaRefresh(uint32_t nowMs);
+    void arenaJoin(int bracket, bool rated, uint32_t nowMs);
+    void arenaTeamCommand(ArenaCmd cmd, uint32_t team, const std::string& name, uint32_t nowMs);
+    void answerArenaInvite(bool accept, uint32_t nowMs);
+    // barber shop, titles, hunter pet talents (game_style.cpp)
+    BarberShop barber;
+    BarberTable barberTable;                            // barber.txt
+    TitleTable titles;                                  // titles.txt
+    void barberStep(int row, int dir);                  // row: 0 hair style, 1 hair colour, 2 facial hair, 3 skin
+    uint32_t barberCost() const;                        // copper, an estimate shown before paying
+    void barberApply(uint32_t nowMs);
+    void barberLeave(uint32_t nowMs);                   // without paying: the old look, and we stand up
+    bool titleKnown(uint32_t bit) const;
+    uint32_t chosenTitle() const;
+    std::string titleText(const Title& t) const;        // with our own name in it
+    void setTitle(uint32_t bit, uint32_t nowMs);        // 0: none
+    const TalentTree* petTree() const;                  // our pet's tree, null without one
+    uint32_t petTalentPoints() const { return petPoints_; }
+    int petTalentRank(uint32_t talent) const { auto it = petTalents_.find(talent); return it == petTalents_.end() ? 0 : it->second; }
+    bool learnPetTalent(uint32_t talent, uint32_t nowMs);
+    CalendarState calendar;
+    void calendarRequest(uint32_t nowMs);
+    void calendarPending(uint32_t nowMs);
+    void calendarOpen(uint64_t event, uint32_t nowMs);
+    const CalendarGuest* calendarMe() const;           // our invitation to the open event
+    void calendarAnswer(uint8_t status, uint32_t nowMs);
+    void calendarRemove(uint32_t nowMs);
+    void calendarInvite(const std::string& name, uint32_t nowMs);
+    void calendarCreate(const std::string& title, uint8_t type, int daysAhead, int hour, int minute, bool forGuild, uint32_t nowMs);
     BankWindow bank;
     void openBank(uint64_t npc, uint32_t nowMs);         // CMSG_BANKER_ACTIVATE -> SMSG_SHOW_BANK
     std::vector<InvItem> bankItems() const;              // bank slots and the contents of bank bags
@@ -1173,6 +1455,19 @@ public:
     void closeStable() { stable = StableWindow(); }
 
 private:
+    struct Rune { uint8_t type; uint32_t readyMs; };
+    Rune runes_[6] = {{0, 0}, {0, 0}, {1, 0}, {1, 0}, {2, 0}, {2, 0}};
+    bool handleVehicle(uint16_t op, const Bytes& data, uint32_t nowMs);
+    void setMover(uint64_t guid, uint32_t nowMs);
+    void sendRaw(uint16_t op, const Bytes& body, uint32_t nowMs);
+    uint64_t vehicle_ = 0, moverGuid_ = 0;
+    MoveSpeeds ownSpeeds_;
+    uint8_t vehicleCasts_ = 0;
+    std::unordered_set<uint32_t> askedMailSenders_;
+    uint64_t comboTarget_ = 0;
+    uint8_t comboPoints_ = 0;
+public:
+private:
     bool handlePet(uint16_t opcode, const Bytes& data, uint32_t nowMs);
     void updatePet(uint32_t nowMs);
     std::unordered_map<uint32_t, uint32_t> petCdEnd_, petCdLen_;   // spell -> local time / length (ms)
@@ -1183,6 +1478,8 @@ private:
     std::unordered_map<uint32_t, uint32_t> guildAskMs_;      // guild id -> when we last asked
     uint32_t guildScanMs_ = 0;
     bool handleFriends(uint16_t opcode, const Bytes& data, uint32_t nowMs);
+    void transferPending(Reader& r);
+    void newWorld(Reader& r, uint32_t nowMs);
     bool handleServices(uint16_t opcode, const Bytes& data, uint32_t nowMs);   // bank, taxi
     bool handleMail(uint16_t opcode, const Bytes& data, uint32_t nowMs);
     bool handleAuction(uint16_t opcode, const Bytes& data, uint32_t nowMs);
@@ -1197,7 +1494,21 @@ private:
     void updateServices(uint32_t nowMs);                 // windows of NPCs / objects we walked away from close
     bool handleFactions(uint16_t opcode, const Bytes& data, uint32_t nowMs);
     bool handleVendor(uint16_t opcode, const Bytes& data, uint32_t nowMs);
+    bool handle12(uint16_t opcode, const Bytes& data, uint32_t nowMs);
     bool handleGroup(uint16_t opcode, const Bytes& data, uint32_t nowMs);
+    bool handleRaid(uint16_t opcode, const Bytes& data, uint32_t nowMs);
+    bool handleGuildBank(uint16_t op, const Bytes& data, uint32_t nowMs);
+    bool handleArena(uint16_t op, const Bytes& data, uint32_t nowMs);
+    bool handleStyle(uint16_t op, const Bytes& data, uint32_t nowMs);
+    void barberWrite(const uint8_t values[4]);
+    void barberHelm(uint32_t entry);
+    uint32_t petPoints_ = 0;
+    std::unordered_map<uint32_t, uint8_t> petTalents_;
+    bool handleCalendar(uint16_t op, const Bytes& data, uint32_t nowMs);
+    bool handleExtras(uint16_t opcode, const Bytes& data, uint32_t nowMs);
+    void parseRaidBrowser(const Bytes& data, uint32_t nowMs);
+    void endReadyCheck(uint32_t nowMs);
+    void groupGone();
     bool handleQuests(uint16_t opcode, const Bytes& data, uint32_t nowMs);
     void updateQuests(uint32_t nowMs);                // status queries, quest queries, closing windows far away
     std::unordered_map<uint64_t, uint32_t> questStatus_;
@@ -1244,6 +1555,72 @@ private:
     std::array<AuraTime, kAuraSlots> auraTime_{};          // our auras: SMSG_UPDATE_AURA_DURATION
     uint32_t gcdEnd_ = 0;
     void send(uint16_t opcode, const Bytes& data, uint32_t nowMs);
+    bool toWotlk(uint16_t op, const Bytes& in, Bytes& out) const;
+    bool handleWotlk(uint16_t op, const Bytes& data, uint32_t nowMs);
+    bool wotlk_ = false;
+    uint32_t gossipMenuId_ = 0;         // 3.3.5a: named again when an option is chosen
+public:
+    bool wotlk() const { return wotlk_; }
+    // ---- 3.3.5a achievements and dungeon finder (game_features.cpp)
+    AchievementTable achievementTable;
+    DungeonTable dungeonTable;
+    std::map<uint32_t, uint32_t> achieved;      // id -> packed date
+    std::map<uint32_t, uint64_t> criteria;      // criteria id -> count
+    LfgState lfg;
+    bool hasAchieved(uint32_t id) const;
+    uint32_t achievementPoints() const;
+    uint64_t criteriaCount(uint32_t id) const;
+    std::string achievementName(uint32_t id) const;
+    std::string dungeonName(uint32_t entry) const;
+    std::vector<uint32_t> dungeonChoices() const;   // entries we may queue for: the random ones first
+    std::vector<uint32_t> raidChoices() const;      // raids of the raid browser for our level, the newest first
+    void lfgRefresh(uint32_t nowMs);
+    void lfgJoin(uint8_t roles, const std::vector<uint32_t>& entries, uint32_t nowMs);
+    void lfgLeave(uint32_t nowMs);
+    void lfgSetRoles(uint8_t roles, uint32_t nowMs);
+    void lfgAnswer(bool accept, uint32_t nowMs);
+    void lfgVote(bool agree, uint32_t nowMs);
+    void lfgTeleport(bool out, uint32_t nowMs);
+    bool handleFeatures(uint16_t op, const Bytes& data, uint32_t nowMs);
+    // ---- roleplay profiles (game_rp.cpp, rp.hpp; 3.3.5a, off unless turned on)
+    RpState rp;
+    void rpRequest(uint64_t guid, uint32_t nowMs, bool asked = true);
+    void rpReceive(uint64_t from, const std::string& text, uint32_t nowMs);
+    void updateRp(uint32_t nowMs);
+    std::string rpName(uint64_t guid) const;
+    // ---- battlegrounds (game_battlegrounds.cpp, 3.3.5a)
+    BgState bg;
+    void bgJoin(uint32_t type, bool asGroup, uint32_t nowMs);
+    void bgPort(size_t slot, bool enter, uint32_t nowMs);
+    void bgLeave(uint32_t nowMs);
+    void bgRequestScore(uint32_t nowMs);
+    bool handleBattleground(uint16_t op, const Bytes& data, uint32_t nowMs);
+    void updateBattleground(uint32_t nowMs);
+    bool bgStatusAsked_ = false;
+    uint32_t bgSpiritAskedMs_ = 0;
+    // ---- damage / healing meter (meter.hpp): counts us, our group and what they summoned
+    Meter meter;
+    struct Swing { uint64_t source = 0, victim = 0; uint32_t spell = 0, damage = 0, ms = 0; };
+    std::array<Swing, 8> meterSwings_{};
+    uint8_t meterSwingAt_ = 0;
+    void meterAdd(uint64_t source, uint64_t victim, uint32_t amount, bool heal, uint32_t nowMs);
+    bool meterSwing(uint64_t source, uint64_t victim, uint32_t spell, uint32_t damage, uint32_t nowMs);   // false: counted already
+    int bankBagMax() const { return wotlk_ ? 7 : 6; }
+    // the letter's subject as shown (3.3.5a auction letters come as numbers: "item:0:result:auction:count")
+    std::string mailSubject(const MailEntry& m) const;
+    int questLogCapacity() const { return wotlk_ ? kQuestLogSizeWotlk : kQuestLogSize; }
+private:
+    bool toWotlkPlay(uint16_t op, const Bytes& in, Bytes& out);        // game_wotlk.cpp
+    bool handleWotlkQuests(uint16_t opcode, const Bytes& data, uint32_t nowMs);
+    bool handleWotlkPlay(uint16_t op, const Bytes& data, uint32_t nowMs);
+    struct WotlkAura { uint8_t slot = 0, flags = 0, stacks = 1; uint32_t spell = 0, endMs = 0; };
+    std::unordered_map<uint64_t, std::vector<WotlkAura>> wotlkAuras_;  // 3.3.5a: by unit
+    // 3.3.5a talents (SMSG_TALENTS_INFO), of the active spec: unspent points, and talent id -> ranks learned
+    // 3.3.5a trade: the version of the other side's offer, which CMSG_ACCEPT_TRADE must echo
+    uint32_t wotlkTradeState_ = 1;
+    uint32_t wotlkTalentPoints_ = 0;
+    std::unordered_map<uint32_t, uint8_t> wotlkTalents_;
+    uint8_t castCount_ = 0;
     void sendActiveMover(uint32_t nowMs);   // CMSG_SET_ACTIVE_MOVER (self)
     void ackForced(uint16_t ackOp, uint64_t guid, uint32_t counter, uint32_t nowMs, const float* speed);
     void sendQueries(uint32_t nowMs);

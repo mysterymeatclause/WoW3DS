@@ -231,6 +231,18 @@ std::string resolve(const std::string& t, Ctx& c) {
             i = e + 1;
             continue;
         }
+        // $/10;s2 and $*5;s1: the value scaled (3.3.5a writes rage, stored in tenths, this way); may name another spell
+        double scale = 1.0;
+        if (n == '/' || n == '*') {
+            size_t k = i + 1;
+            double f = 0;
+            while (k < t.size() && std::isdigit((unsigned char)t[k])) f = f * 10 + (t[k++] - '0');
+            if (f > 0 && k < t.size() && t[k] == ';') {
+                scale = n == '/' ? 1.0 / f : f;
+                i = k + 1;
+                if (i >= t.size()) break;
+            }
+        }
         // $12345s1 / $s1
         const SpellTextVals* use = c.v;
         size_t j = i;
@@ -243,7 +255,10 @@ std::string resolve(const std::string& t, Ctx& c) {
         }
         std::string txt;
         double x = 0;
-        if (variable(t, i, *use, &txt, &x)) { out += txt; c.last = x; }
+        if (variable(t, i, *use, &txt, &x)) {
+            if (scale != 1.0) { x *= scale; txt = num(std::round(x)); }
+            out += txt; c.last = x;
+        }
         else if (i < t.size()) ++i;   // an unknown variable letter: dropped
     }
     return out;
@@ -283,11 +298,12 @@ bool exportSpellDescriptions(const DataDir& data, const std::string& path, bool 
     int nameCol = spellNameColumn(spell);
     if (nameCol < 0) nameCol = 120;
     const uint32_t nc = (uint32_t)nameCol;
-    if (nc < 95 || nc + 27 >= spell.fields) {
+    if (!spell.wotlk && (nc < 95 || nc + 27 >= spell.fields)) {
         std::fprintf(stderr, "spelldesc: Spell.dbc layout not understood (no spelldesc.bin)\n");
         return false;
     }
-    const uint32_t descCol = nc + 18, tipCol = nc + 27;
+    const SpellCols col = spellCols(spell, nameCol);
+    const uint32_t descCol = col.desc, tipCol = col.tip;
     DbcTable dur, rad, rng;
     std::unordered_map<uint32_t, int32_t> durOf;
     std::unordered_map<uint32_t, std::pair<float, float>> radOf;
@@ -297,39 +313,34 @@ bool exportSpellDescriptions(const DataDir& data, const std::string& path, bool 
     if (rad.load(data, "SpellRadius.dbc") && rad.fields > 3)
         for (uint32_t r = 0; r < rad.records; ++r) radOf[rad.u32(r, 0)] = {rad.f32(r, 1), rad.f32(r, 3)};
     if (rng.load(data, "SpellRange.dbc") && rng.fields > 2)
-        for (uint32_t r = 0; r < rng.records; ++r) rngOf[rng.u32(r, 0)] = rng.f32(r, 2);
+        for (uint32_t r = 0; r < rng.records; ++r) rngOf[rng.u32(r, 0)] = rng.f32(r, rng.wotlk ? 3 : 2);
     std::unordered_map<uint32_t, uint32_t> rowOf;
     for (uint32_t r = 0; r < spell.records; ++r) rowOf[spell.u32(r, 0)] = r;
 
-    // Columns of the 1.12 Spell.dbc relative to the name column (120): the ones the other exports use, and
-    // ProcChance 25, ProcCharges 26, MaxLevel 27, BaseLevel 28, SpellLevel 29, DurationIndex 30, RangeIndex 36, StackAmount 39,
-    // DieSides 64, RealPointsPerLevel 73, BasePoints 76, RadiusIndex 88, Amplitude 94, MultipleValue 97, ChainTarget 100,
-    // MiscValue 106, PointsPerComboPoint 112, MaxAffectedTargets 163.
-    auto colOf = [&](uint32_t abs120) { return nc + abs120 - 120; };
     auto values = [&](uint32_t row) {
         SpellTextVals v;
-        v.procChance = spell.u32(row, colOf(25));
-        v.procCharges = spell.u32(row, colOf(26));
-        v.maxLevel = spell.u32(row, colOf(27));
-        v.baseLevel = spell.u32(row, colOf(28));
-        v.spellLevel = spell.u32(row, colOf(29));
-        auto d = durOf.find(spell.u32(row, colOf(30)));
+        v.procChance = spell.u32(row, col.procChance);
+        v.procCharges = spell.u32(row, col.procCharges);
+        v.maxLevel = spell.u32(row, col.maxLevel);
+        v.baseLevel = spell.u32(row, col.baseLevel);
+        v.spellLevel = spell.u32(row, col.spellLevel);
+        auto d = durOf.find(spell.u32(row, col.duration));
         v.durationMs = d == durOf.end() ? 0 : d->second;
-        auto g = rngOf.find(spell.u32(row, colOf(36)));
+        auto g = rngOf.find(spell.u32(row, col.range));
         v.rangeMax = g == rngOf.end() ? 0.0f : g->second;
-        v.stack = spell.u32(row, colOf(39));
-        v.maxTargets = colOf(163) < spell.fields ? spell.u32(row, colOf(163)) : 0;
+        v.stack = spell.u32(row, col.stack);
+        v.maxTargets = col.maxTargets < spell.fields ? spell.u32(row, col.maxTargets) : 0;
         for (uint32_t k = 0; k < 3; ++k) {
-            v.dieSides[k] = (int32_t)spell.u32(row, colOf(64) + k);
-            v.perLevel[k] = spell.f32(row, colOf(73) + k);
-            v.base[k] = (int32_t)spell.u32(row, colOf(76) + k);
-            auto r = radOf.find(spell.u32(row, colOf(88) + k));
+            v.dieSides[k] = (int32_t)spell.u32(row, col.dieSides + k);
+            v.perLevel[k] = spell.f32(row, col.perLevel + k);
+            v.base[k] = (int32_t)spell.u32(row, col.basePoints + k);
+            auto r = radOf.find(spell.u32(row, col.radius + k));
             if (r != radOf.end()) { v.radiusMin[k] = r->second.first; v.radiusMax[k] = r->second.second; }
-            v.amplitudeMs[k] = spell.u32(row, colOf(94) + k);
-            v.multiple[k] = spell.f32(row, colOf(97) + k);
-            v.chain[k] = spell.u32(row, colOf(100) + k);
-            v.misc[k] = (int32_t)spell.u32(row, colOf(106) + k);
-            v.combo[k] = spell.f32(row, colOf(112) + k);
+            v.amplitudeMs[k] = spell.u32(row, col.amplitude + k);
+            v.multiple[k] = spell.f32(row, col.multiple + k);
+            v.chain[k] = spell.u32(row, col.chain + k);
+            v.misc[k] = (int32_t)spell.u32(row, col.misc + k);
+            v.combo[k] = spell.f32(row, col.combo + k);
         }
         return v;
     };

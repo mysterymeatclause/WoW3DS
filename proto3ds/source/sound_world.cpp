@@ -56,7 +56,8 @@ const char* SoundWorld::shotEvent(GameSession& g, const WorldObject& o, uint32_t
     if (o.type == ObjType::Player) {
         const uint32_t entry = o.field((uint16_t)(UF::PLAYER_VISIBLE_ITEM_1_0 + 17 * UF::PLAYER_VISIBLE_ITEM_STRIDE));
         const ItemInfo* it = entry ? g.itemInfoIfKnown(entry) : nullptr;
-        if (it && it->cls == 2) sub = it->subclass;
+        if (!entry || (it && it->cls != 2)) return nullptr;   // no ranged weapon: nothing is shot
+        if (it) sub = it->subclass;
     }
     switch (sub) {
         case 3: return "shoot_gun";

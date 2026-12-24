@@ -8,7 +8,13 @@
 #include <string>
 
 #include "client.hpp"
+#if __has_include("forever/fclient.hpp")
 #include "forever/fclient.hpp"
+#define W3D_HAS_FOREVER 1
+#else
+#include "forever_stub.hpp"
+#define W3D_HAS_FOREVER 0
+#endif
 #include "game.hpp"
 #include "glue_data.hpp"
 #include "glue_ui.hpp"
@@ -81,6 +87,9 @@ public:
 
 private:
     void saveConfig();
+    SavedLogin currentLogin() const;   // what the login screen holds now
+    void rememberLogin();              // after the server accepted the account
+    void useSaved(int index);
     bool editText(const char* hint, std::string& value, bool password, int maxLen = 64);
     void message(const std::string& text);
     void act(GlueAction a);
@@ -101,6 +110,7 @@ private:
     std::string server_ = "127.0.0.1:3724", account_, password_, charName_, lastRealm_, lastChar_;
     int protocol_ = 3;
     bool turtle_ = false;   // 6.58: log in as the Turtle WoW 1.18.1 client (build 7272; world 5875)
+    bool wotlk_ = false;    // log in as the 3.3.5a client (build 12340)
     bool forever_ = false;  // WoW: Forever 1.60.1 (Classic 1.60 protocol, 32-bit opcodes)
     uint32_t foreverBuild_ = 70888;
     w3n::Bytes foreverAuthKey_;
@@ -123,6 +133,8 @@ private:
     uint32_t offlineFrames_ = 0, offlineReportMs_ = 0;
     uint64_t sessionT0_ = 0;
     w3n::GameSession game_;
+    LoginBook book_;                // saved servers and account names
+    bool savedOpen_ = false;        // the "Saved logins" screen is up
     w3n::PacketLog log_;
     bool entered_ = false, quit_ = false;
     bool logoutPending_ = false;    // CMSG_LOGOUT_REQUEST sent for the character list

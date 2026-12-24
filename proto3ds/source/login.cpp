@@ -1,4 +1,5 @@
 #include "login.hpp"
+#include "data_dir.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -18,7 +19,8 @@
 #include "world.h"
 
 static const char* kCfgPath = "sdmc:/3ds/w3dproto/login.cfg";
-static const char* kGluePath = "sdmc:/3ds/w3dproto/glue.txt";
+static const char* kBookPath = "sdmc:/3ds/w3dproto/logins.txt";
+
 static const char* kOfflineModelPath = "sdmc:/3ds/w3dproto/offline/party.w3nn";
 static const char* kOfflineTracePath = "sdmc:/3ds/w3dproto/offline_trace.txt";
 static const char* kOfflineBuildTag = "offline-2026-11-17-p72";
@@ -105,7 +107,7 @@ void LoginFlow::init() {
             if (k == "server") server_ = v;
             else if (k == "account") account_ = v;
             else if (k == "protocol") protocol_ = atoi(v.c_str()) == 8 ? 8 : 3;
-            else if (k == "client") { forever_ = v == "forever"; turtle_ = v == "turtle"; }   // 6.58 / Forever
+            else if (k == "client") { forever_ = v == "forever"; turtle_ = v == "turtle"; wotlk_ = v == "wotlk"; if (!W3D_HAS_FOREVER) forever_ = false; }   // 6.58 / Forever / 3.3.5a
             else if (k == "forever_build") foreverBuild_ = (uint32_t)strtoul(v.c_str(), nullptr, 10);
             else if (k == "forever_auth_key") parseHexKey(v, foreverAuthKey_);
             else if (k == "forever_ca") foreverCa_ = v;
@@ -116,7 +118,12 @@ void LoginFlow::init() {
         }
         fclose(f);
     }
-    texts_.load(kGluePath);   // optional: the game's own texts, clothes of new characters, zone names
+    if (!book_.load(kBookPath) && !account_.empty()) {   // first run with the list: the login already set up is in it
+        book_.use(currentLogin());
+        saveConfig();
+        book_.save(kBookPath);
+    }
+    texts_.load(dataPath("glue.txt").c_str());   // optional: the game's own texts, clothes of new characters, zone names
     if (foreverAuthKey_.empty()) parseHexKey("0597e74b01a3f779d849ffe9b3270196", foreverAuthKey_);   // 1.60.1.70888
     phase_ = Phase::Menu;
     offlineTrace("init done");
@@ -131,10 +138,53 @@ void LoginFlow::saveConfig() {
     std::string authKey;
     for (uint8_t b : foreverAuthKey_) { char h[3]; snprintf(h, sizeof h, "%02x", b); authKey += h; }
     fprintf(f, "server=%s\naccount=%s\nprotocol=%d\nclient=%s\nlog=%d\nrealm=%s\ncharacter=%s\noffline_profile=%s\nforever_build=%u\nforever_auth_key=%s\nforever_ca=%s\n",
-            server_.c_str(), account_.c_str(), protocol_, forever_ ? "forever" : (turtle_ ? "turtle" : "vanilla"), logOn_ ? 1 : 0,
+            server_.c_str(), account_.c_str(), protocol_, forever_ ? "forever" : (turtle_ ? "turtle" : (wotlk_ ? "wotlk" : "vanilla")), logOn_ ? 1 : 0,
             lastRealm_.c_str(), lastChar_.c_str(), w3n::offline::profileKey(offlineProfile_),
             (unsigned)foreverBuild_, authKey.c_str(), foreverCa_.c_str());
     fclose(f);
+    // past the login screen the realm and character belong to this login
+    if (phase_ != Phase::Menu && !offline_ && book_.played(currentLogin())) book_.save(kBookPath);
+}
+
+SavedLogin LoginFlow::currentLogin() const {
+    SavedLogin l;
+    l.server = server_;
+    l.account = account_;
+    l.client = forever_ ? "forever" : turtle_ ? "turtle" : wotlk_ ? "wotlk" : "vanilla";
+    l.protocol = protocol_;
+    l.realm = lastRealm_;
+    l.character = lastChar_;
+    return l;
+}
+
+void LoginFlow::rememberLogin() {
+    const SavedLogin* known = book_.find(currentLogin());
+    lastRealm_ = known ? known->realm : std::string();
+    lastChar_ = known ? known->character : std::string();
+    book_.use(currentLogin());
+    mkdir("sdmc:/3ds", 0777);
+    mkdir("sdmc:/3ds/w3dproto", 0777);
+    book_.save(kBookPath);
+}
+
+void LoginFlow::useSaved(int index) {
+    if (index < 0 || index >= (int)book_.all().size()) return;
+    const SavedLogin l = book_.all()[(size_t)index];
+    if (l.server != server_ || l.account != account_) {   // a password typed for another login is not this one's
+        std::fill(password_.begin(), password_.end(), '\0');
+        password_.clear();
+    }
+    server_ = l.server;
+    account_ = l.account;
+    wotlk_ = l.client == "wotlk";
+    turtle_ = l.client == "turtle";
+    forever_ = W3D_HAS_FOREVER && l.client == "forever";
+    protocol_ = l.protocol;
+    lastRealm_ = l.realm;
+    lastChar_ = l.character;
+    saveConfig();
+    savedOpen_ = false;
+    ui_.focusLoginNext();
 }
 
 bool LoginFlow::editText(const char* hint, std::string& value, bool password, int maxLen) {
@@ -192,6 +242,31 @@ void LoginFlow::act(GlueAction a) {
             waitFixed_ = false;
             pending_ = Pending::Auth;   // next frame (the dialog is on the screen): the connect starts; polled from then on (6.55)
             break;
+        case GlueAction::OpenSaved:
+            savedOpen_ = true;
+            ui_.saved = 0;
+            break;
+        case GlueAction::SavedBack:
+            savedOpen_ = false;
+            break;
+        case GlueAction::SavedUse:
+            useSaved(ui_.saved);
+            break;
+        case GlueAction::SavedDelete:
+            book_.remove(ui_.saved);
+            book_.save(kBookPath);
+            ui_.touched();
+            break;
+        case GlueAction::SavedAdd:
+            if (account_.empty() && !editText(tr("Account name", "Учётная запись"), account_, false, 32)) break;
+            book_.use(currentLogin());
+            mkdir("sdmc:/3ds", 0777);
+            mkdir("sdmc:/3ds/w3dproto", 0777);
+            book_.save(kBookPath);
+            saveConfig();
+            ui_.saved = 0;
+            ui_.touched();
+            break;
         case GlueAction::Offline:
             startOffline();
             break;
@@ -202,12 +277,12 @@ void LoginFlow::act(GlueAction a) {
             quit_ = true;
             break;
         case GlueAction::ToggleProtocol:
-            // 1.12 protocol 3 -> protocol 8 -> Forever 1.60 -> Turtle 1.18 -> back.
-            if (forever_) { forever_ = false; turtle_ = false; protocol_ = 3; }
+            // 1.12 protocol 3 -> protocol 8 -> WotLK 3.3.5a -> Forever 1.60 -> Turtle 1.18 -> back.
+            if (forever_) { forever_ = false; turtle_ = true; protocol_ = 3; }
             else if (turtle_) { turtle_ = false; protocol_ = 3; }
+            else if (wotlk_) { wotlk_ = false; protocol_ = 3; if (W3D_HAS_FOREVER) forever_ = true; else turtle_ = true; }
             else if (protocol_ == 3) protocol_ = 8;
-            else if (protocol_ == 8) { protocol_ = 3; forever_ = true; }
-            else { turtle_ = true; protocol_ = 3; }
+            else if (protocol_ == 8) { protocol_ = 3; wotlk_ = true; }
             if (forever_ && (server_.empty() || server_ == "127.0.0.1:3724")) server_ = "eu.logon.foreverwow.biz:1119";
             saveConfig();
             break;
@@ -284,13 +359,13 @@ void LoginFlow::act(GlueAction a) {
             if (offline_) {
                 const int r = offlineSession_.deleteCharacter(cs[(size_t)ui_.character].guid);
                 world_.offlineSetDeleteResult(r);
-                if (r == w3n::CHAR_DELETE_SUCCESS) {
+                if (r == (wotlk_ ? w3n::WOTLK_CHAR_DELETE_SUCCESS : w3n::CHAR_DELETE_SUCCESS)) {
                     world_.offlineSetCharacters(offlineSession_.characters());
                     ui_.character = 0;
                     phase_ = Phase::CharSelect;
                     ui_.touched();
                 } else {
-                    message(w3n::charDeleteResultText((uint8_t)r));
+                    message(w3n::charDeleteResultText((uint8_t)r, wotlk_));
                 }
                 break;
             }
@@ -336,14 +411,14 @@ void LoginFlow::act(GlueAction a) {
             if (offline_) {
                 const int r = offlineSession_.createCharacter(ci);
                 world_.offlineSetCreateResult(r);
-                if (r == w3n::CHAR_CREATE_SUCCESS) {
+                if (r == (wotlk_ ? w3n::WOTLK_CHAR_CREATE_SUCCESS : w3n::CHAR_CREATE_SUCCESS)) {
                     world_.offlineSetCharacters(offlineSession_.characters());
                     selectAfterList_ = ci.name;
                     selectByName(ci.name);
                     phase_ = Phase::CharSelect;
                     ui_.touched();
                 } else {
-                    message(w3n::charCreateResultText((uint8_t)r));
+                    message(w3n::charCreateResultText((uint8_t)r, wotlk_));
                 }
                 break;
             }
@@ -559,17 +634,21 @@ void LoginFlow::leaveOffline() {
 }
 
 void LoginFlow::loadDataTables() {
-    game_.spellNames.load("sdmc:/3ds/w3dproto/spells.txt");   // optional, from w3dconv
-    if (!game_.factions.loaded()) game_.factions.load("sdmc:/3ds/w3dproto/factions.txt");
-    if (!game_.talents.loaded()) game_.talents.load("sdmc:/3ds/w3dproto/talents.txt");
-    if (!game_.spellDesc.loaded()) game_.spellDesc.load("sdmc:/3ds/w3dproto/spelldesc.bin");
-    if (!game_.skills.loaded()) game_.skills.load("sdmc:/3ds/w3dproto/skills.txt");
-    if (!game_.recipes.loaded()) game_.recipes.load("sdmc:/3ds/w3dproto/recipes.txt");
-    if (!game_.taxiTable.loaded()) game_.taxiTable.load("sdmc:/3ds/w3dproto/taxi.txt");
-    if (!game_.locks.loaded()) game_.locks.load("sdmc:/3ds/w3dproto/locks.txt");
-    if (!game_.areaTriggers.loaded()) game_.areaTriggers.load("sdmc:/3ds/w3dproto/areatriggers.txt");
-    if (!game_.emotes.loaded()) game_.emotes.load("sdmc:/3ds/w3dproto/emotes.txt");
-    game_.objects.setTransportsFile("sdmc:/3ds/w3dproto/transports.txt");
+    game_.spellNames.load(dataPath("spells.txt").c_str());   // optional, from w3dconv
+    if (!game_.factions.loaded()) game_.factions.load(dataPath("factions.txt").c_str());
+    if (!game_.talents.loaded()) game_.talents.load(dataPath("talents.txt").c_str());
+    if (!game_.barberTable.loaded()) game_.barberTable.load(dataPath("barber.txt").c_str());
+    if (!game_.titles.loaded()) game_.titles.load(dataPath("titles.txt").c_str());
+    if (!game_.spellDesc.loaded()) game_.spellDesc.load(dataPath("spelldesc.bin").c_str());
+    if (!game_.skills.loaded()) game_.skills.load(dataPath("skills.txt").c_str());
+    if (!game_.recipes.loaded()) game_.recipes.load(dataPath("recipes.txt").c_str());
+    if (!game_.taxiTable.loaded()) game_.taxiTable.load(dataPath("taxi.txt").c_str());
+    if (!game_.locks.loaded()) game_.locks.load(dataPath("locks.txt").c_str());
+    if (!game_.achievementTable.loaded()) game_.achievementTable.load(dataPath("achievements.txt").c_str());
+    if (!game_.dungeonTable.loaded()) game_.dungeonTable.load(dataPath("dungeons.txt").c_str());
+    if (!game_.areaTriggers.loaded()) game_.areaTriggers.load(dataPath("areatriggers.txt").c_str());
+    if (!game_.emotes.loaded()) game_.emotes.load(dataPath("emotes.txt").c_str());
+    game_.objects.setTransportsFile(dataPath("transports.txt").c_str());
 }
 
 // ----------------------------------------------------------------- the network
@@ -577,8 +656,8 @@ void LoginFlow::network() {
     if (offline_) { networkOffline(); return; }
     if (forever_) { networkForever(); return; }
     using ui::tr;
-    w3n::ClientVersion ver = turtle_ ? w3n::ClientVersion::turtle() : w3n::ClientVersion();
-    ver.authProtocol = (uint8_t)protocol_;
+    w3n::ClientVersion ver = turtle_ ? w3n::ClientVersion::turtle() : wotlk_ ? w3n::ClientVersion::wotlk() : w3n::ClientVersion();
+    if (!wotlk_) ver.authProtocol = (uint8_t)protocol_;   // 3.3.5a is always protocol 8
     // 7.18: the game language the server localizes quests, NPC names and gossip by. The converter's glue.txt carries the
     // one it was built with; an older pack of a vanilla client falls back to the interface language (Settings > Interface
     // > Language). A Turtle client keeps its own enUS unless glue.txt names a language.
@@ -612,6 +691,7 @@ void LoginFlow::network() {
                 wait_.clear();
                 phase_ = Phase::RealmSelect;
                 ui_.realm = 0;
+                rememberLogin();
                 const auto& rs = auth_.realms();
                 int online = -1, onlineCount = 0;
                 for (size_t i = 0; i < rs.size(); ++i) {
@@ -651,22 +731,22 @@ void LoginFlow::network() {
             }
             int r = world_.takeCreateResult();
             if (r >= 0 && busy_ == Busy::Create) {
-                if (r == w3n::CHAR_CREATE_SUCCESS) {
+                if (r == (wotlk_ ? w3n::WOTLK_CHAR_CREATE_SUCCESS : w3n::CHAR_CREATE_SUCCESS)) {
                     selectAfterList_ = ui_.create.name;
                     busy_ = Busy::List;
                     wait_ = tr("Retrieving character list...", "Получение списка персонажей...");
                 } else {
-                    message(w3n::charCreateResultText((uint8_t)r));
+                    message(w3n::charCreateResultText((uint8_t)r, wotlk_));
                 }
             }
             r = world_.takeDeleteResult();
             if (r >= 0 && busy_ == Busy::Delete) {
-                if (r == w3n::CHAR_DELETE_SUCCESS) {
+                if (r == (wotlk_ ? w3n::WOTLK_CHAR_DELETE_SUCCESS : w3n::CHAR_DELETE_SUCCESS)) {
                     busy_ = Busy::List;
                     selectAfterList_.clear();
                     ui_.character = 0;
                 } else {
-                    message(w3n::charDeleteResultText((uint8_t)r));
+                    message(w3n::charDeleteResultText((uint8_t)r, wotlk_));
                 }
             }
             if (busy_ == Busy::List && world_.state() == w3n::WorldClient::State::CharSelect) {
@@ -804,6 +884,7 @@ void LoginFlow::networkForever() {
                 wait_.clear();
                 phase_ = Phase::RealmSelect;
                 ui_.realm = 0;
+                rememberLogin();
                 int online = -1, onlineCount = 0;
                 for (size_t i = 0; i < foreverRealms_.size(); ++i) {
                     if (foreverRealms_[i].name == lastRealm_) ui_.realm = (int)i;
@@ -946,7 +1027,8 @@ void LoginFlow::networkOffline() {
 // ----------------------------------------------------------------- the screens
 void LoginFlow::fillModel() {
     switch (phase_) {
-        case Phase::Menu: case Phase::Authenticating: model_.screen = GlueScreen::Login; break;
+        case Phase::Menu: model_.screen = savedOpen_ ? GlueScreen::Saved : GlueScreen::Login; break;
+        case Phase::Authenticating: model_.screen = GlueScreen::Login; break;
         case Phase::RealmSelect: model_.screen = GlueScreen::RealmList; break;
         case Phase::WorldConnecting:
             model_.screen = world_.state() == w3n::WorldClient::State::CharSelect ? GlueScreen::CharSelect : GlueScreen::RealmList;
@@ -960,12 +1042,15 @@ void LoginFlow::fillModel() {
     model_.havePassword = !password_.empty();
     model_.protocol = protocol_;
     model_.turtle = turtle_;
+    model_.wotlk = wotlk_;
+    glue::setWotlk(wotlk_);
     model_.forever = forever_;
     glue::setTurtle(turtle_);
     model_.packetLog = logOn_;
     model_.wait = wait_;
     model_.waitFixed = waitFixed_;
     model_.realms = forever_ ? &foreverRealms_ : &auth_.realms();
+    model_.saved = &book_.all();
     model_.chars = forever_ ? &foreverChars_ : &world_.characters();
     model_.texts = &texts_;
     model_.offline = offline_;
@@ -976,14 +1061,14 @@ void LoginFlow::fillModel() {
         const int st = streamerCharInfo(ui_.create.race, ui_.create.sex, &blob, &size);
         model_.appearanceKnown = st == 1;
         if (st == 1) {
-            glue::appearanceFrom(blob, size, ui_.create.skin, ui_.create.hairStyle, model_.appearance);
+            glue::appearanceFrom(blob, size, ui_.create.skin, ui_.create.hairStyle, model_.appearance, ui_.create.cls == 6);
             if (lookPending_) {   // as the game: a new character starts with a random look
                 ui_.randomize(model_);
-                glue::appearanceFrom(blob, size, ui_.create.skin, ui_.create.hairStyle, model_.appearance);
+                glue::appearanceFrom(blob, size, ui_.create.skin, ui_.create.hairStyle, model_.appearance, ui_.create.cls == 6);
                 lookPending_ = false;
             }
             ui_.clampLook(model_.appearance);
-            glue::appearanceFrom(blob, size, ui_.create.skin, ui_.create.hairStyle, model_.appearance);   // after the clamp
+            glue::appearanceFrom(blob, size, ui_.create.skin, ui_.create.hairStyle, model_.appearance, ui_.create.cls == 6);   // after the clamp
         }
     }
 }
@@ -1025,6 +1110,7 @@ LoginFlow::Scene LoginFlow::scene() const {
         uint8_t inv[19];
         if (texts_.outfit(c.race, c.cls, c.sex, disp, inv))
             for (int k = 0; k < W3D_EQ_SLOTS && k < 19; ++k) { s.equip[k] = disp[k]; s.equipInv[k] = inv[k]; }
+        if (c.cls == 6) s.equip[W3D_EQ_HEAD] = 0, s.equipInv[W3D_EQ_HEAD] = 0;   // a death knight is shown bare-headed
         s.yaw = ui_.modelYaw;
     } else if ((phase_ == Phase::CharSelect || phase_ == Phase::EnteringWorld) && model_.screen == GlueScreen::CharSelect) {
         if (ui_.character >= 0 && ui_.character < (int)cs.size()) {

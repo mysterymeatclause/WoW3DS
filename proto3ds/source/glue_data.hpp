@@ -42,6 +42,8 @@ struct ClassInfo {
 const RaceInfo* races(int* count);
 // 6.95: Turtle WoW adds two races (9 Goblin, 10 High Elf) and a few race/class combinations; off for vanilla.
 void setTurtle(bool on);
+// 3.3.5a: adds Blood Elf, Draenei and the Death Knight and that client's race / class pairs.
+void setWotlk(bool on);
 const ClassInfo* classes(int* count);
 const RaceInfo* race(uint8_t id);
 const ClassInfo* cls(uint8_t id);
@@ -87,6 +89,6 @@ std::string classDescription(const Texts& t, uint8_t cls, int lang);
 struct Appearance {
     std::vector<uint8_t> skins, faces, hairStyles, hairColors, facials;
 };
-void appearanceFrom(const uint8_t* chrs, uint32_t size, uint8_t skin, uint8_t hairStyle, Appearance& out);
+void appearanceFrom(const uint8_t* chrs, uint32_t size, uint8_t skin, uint8_t hairStyle, Appearance& out, bool deathKnight = false);
 
 }  // namespace glue

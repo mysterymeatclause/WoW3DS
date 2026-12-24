@@ -364,10 +364,79 @@ static inline int w3d_wall_push(const W3dWallCand* walls, int count, float* x, f
 #define W3D_WALL_RADIUS 0.35f
 #define W3D_WALL_SLAB_LOW 0.75f
 #define W3D_WALL_SLAB_HIGH 2.0f
+// A model's faces too flat to be walls still stand in the way where they pass between the step height and the head: the
+// underside of a leaning crystal or rock. (Stepping onto them is impossible there, and walking on would go inside the model.)
+#define W3D_LOW_STEP 1.5f   /* the client's step height */
+#define W3D_LOW_MAX 64
+typedef struct { float x[3], y[3], z[3]; } W3dLowTri;
+static inline int w3d_low_gather(const uint8_t* blob, float x0, float y0, float x1, float y1, float zLow, float zHigh,
+                                 float ox, float oy, W3dLowTri* out, int count) {
+    const W3dCollHeader* h = (const W3dCollHeader*)blob;
+    const float ts = 533.33333f, S = W3D_COLL_XY_SCALE;
+    float lx0 = x0 - h->origin[0], lx1 = x1 - h->origin[0], ly0 = y0 - h->origin[1], ly1 = y1 - h->origin[1];
+    if (lx1 < 0 || ly1 < 0 || lx0 > ts || ly0 > ts) return count;
+    const int n = (int)h->gridN;
+    const float cs = ts / n;
+    int cx0 = (int)floorf(lx0 / cs), cx1 = (int)floorf(lx1 / cs), cy0 = (int)floorf(ly0 / cs), cy1 = (int)floorf(ly1 / cs);
+    if (cx0 < 0) cx0 = 0;
+    if (cy0 < 0) cy0 = 0;
+    if (cx1 > n - 1) cx1 = n - 1;
+    if (cy1 > n - 1) cy1 = n - 1;
+    const uint32_t* cells = (const uint32_t*)(blob + h->offCells);
+    const uint32_t* index = (const uint32_t*)(blob + h->offIndex);
+    const W3dCollTri* tris = (const W3dCollTri*)(blob + h->offTris);
+    const float qzLow = (zLow - h->origin[2]) / h->zScale, qzHigh = (zHigh - h->origin[2]) / h->zScale;
+    const float qx0 = lx0 / S, qx1 = lx1 / S, qy0 = ly0 / S, qy1 = ly1 / S;
+    for (int cy = cy0; cy <= cy1; ++cy)
+        for (int cx = cx0; cx <= cx1; ++cx)
+            for (uint32_t k = cells[cy * n + cx]; k < cells[cy * n + cx + 1]; ++k) {
+                const W3dCollTri* t = &tris[index[k]];
+                if ((t->flags & W3D_COLL_WALL) || !(t->flags & W3D_COLL_M2) || g_w3dWallSkipM2) continue;
+                int zmin = t->z[0], zmax = t->z[0], xmin = t->x[0], xmax = t->x[0], ymin = t->y[0], ymax = t->y[0];
+                for (int i = 1; i < 3; ++i) {
+                    if (t->z[i] < zmin) zmin = t->z[i];
+                    if (t->z[i] > zmax) zmax = t->z[i];
+                    if (t->x[i] < xmin) xmin = t->x[i];
+                    if (t->x[i] > xmax) xmax = t->x[i];
+                    if (t->y[i] < ymin) ymin = t->y[i];
+                    if (t->y[i] > ymax) ymax = t->y[i];
+                }
+                if (zmax < qzLow || zmin > qzHigh) continue;
+                if (xmin > qx1 || xmax < qx0 || ymin > qy1 || ymax < qy0) continue;
+                if (count >= W3D_LOW_MAX) return count;   // (a triangle listed twice costs nothing but its place)
+                W3dLowTri* c = &out[count++];
+                for (int i = 0; i < 3; ++i) {
+                    c->x[i] = t->x[i] * S + h->origin[0] - ox;
+                    c->y[i] = t->y[i] * S + h->origin[1] - oy;
+                    c->z[i] = h->origin[2] + t->z[i] * h->zScale;
+                }
+            }
+    return count;
+}
+// Whether one of them passes over (x, y) between zLow and zHigh; (*nx, *ny) = the horizontal normal of its plane.
+static inline int w3d_low_over(const W3dLowTri* tris, int count, float x, float y, float zLow, float zHigh, float* nx, float* ny) {
+    for (int i = 0; i < count; ++i) {
+        const W3dLowTri* t = &tris[i];
+        const float e1x = t->x[1] - t->x[0], e1y = t->y[1] - t->y[0], e2x = t->x[2] - t->x[0], e2y = t->y[2] - t->y[0];
+        const float d = e1x * e2y - e1y * e2x;
+        if (fabsf(d) < 1e-9f) continue;
+        const float u = ((x - t->x[0]) * e2y - (y - t->y[0]) * e2x) / d, v = ((y - t->y[0]) * e1x - (x - t->x[0]) * e1y) / d;
+        if (u < -1e-3f || v < -1e-3f || u + v > 1.001f) continue;
+        const float e1z = t->z[1] - t->z[0], e2z = t->z[2] - t->z[0], z = t->z[0] + u * e1z + v * e2z;
+        if (z <= zLow || z >= zHigh) continue;
+        const float px = e1y * e2z - e1z * e2y, py = e1z * e2x - e1x * e2z, len = sqrtf(px * px + py * py);
+        *nx = len > 1e-6f ? px / len : 0.0f;
+        *ny = len > 1e-6f ? py / len : 0.0f;
+        return 1;
+    }
+    return 0;
+}
+
 static inline int w3d_collide_move(const uint8_t* const* colls, int ncoll, float fromX, float fromY, float zFeet,
                                    float* toX, float* toY, float r) {
     static W3dWallCand cand[W3D_WALL_MAX_CANDS];
     static uint32_t ids[W3D_WALL_MAX_CANDS];
+    static W3dLowTri low[W3D_LOW_MAX];
     if (ncoll <= 0) return 0;
     float dx = *toX - fromX, dy = *toY - fromY;
     float len = sqrtf(dx * dx + dy * dy);
@@ -383,7 +452,11 @@ static inline int w3d_collide_move(const uint8_t* const* colls, int ncoll, float
     for (int c = 0; c < ncoll; ++c)
         if (colls[c]) count = w3d_wall_gather(colls[c], bx0, by0, bx1, by1, zl, zh, fromX, fromY, cand, ids, count,
                                                W3D_WALL_MAX_CANDS);
-    if (!count) return 0;
+    const float underLow = zFeet + W3D_LOW_STEP;
+    int nlow = 0;
+    for (int c = 0; c < ncoll; ++c)
+        if (colls[c]) nlow = w3d_low_gather(colls[c], bx0, by0, bx1, by1, underLow, zh, fromX, fromY, low, nlow);
+    if (!count && !nlow) return 0;
     float x = 0, y = 0;   // relative to (fromX, fromY)
     int hit = 0;
     for (int s = 1; s <= steps; ++s) {
@@ -392,6 +465,18 @@ static inline int w3d_collide_move(const uint8_t* const* colls, int ncoll, float
         y = py + dy / steps;
         for (int pass = 0; pass < 4; ++pass) {
             if (!w3d_wall_push(cand, count, &x, &y, px, py, zl, zh, r)) break;
+            hit = 1;
+        }
+        float nx, ny, mx, my;
+        // (a walker already under such a face - put there by the server - walks out freely)
+        if (nlow && w3d_low_over(low, nlow, x, y, underLow, zh, &nx, &ny) && !w3d_low_over(low, nlow, px, py, underLow, zh, &mx, &my)) {
+            const float along = (x - px) * -ny + (y - py) * nx;   // slide along the face's level line, else stay
+            x = px - ny * along;
+            y = py + nx * along;
+            if (w3d_low_over(low, nlow, x, y, underLow, zh, &mx, &my)) {
+                x = px;
+                y = py;
+            }
             hit = 1;
         }
     }

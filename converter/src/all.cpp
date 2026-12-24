@@ -80,10 +80,14 @@ int convertAll(const Options& oIn, const DataDir& data, const AllOptions& ao, Ui
         exportSpellDescriptions(data, folder + "spelldesc.bin", o.verbose);
         exportFactions(data, folder + "factions.txt", o.verbose);
         exportTalents(data, folder + "talents.txt", o.verbose);
+        exportBarber(data, folder + "barber.txt", o.verbose);
+        exportTitles(data, folder + "titles.txt", o.verbose);
         exportSkills(data, folder + "skills.txt", o.verbose);
         exportRecipes(data, folder + "recipes.txt", o.verbose);
         exportTaxi(data, folder + "taxi.txt", o.verbose);
         exportLocks(data, folder + "locks.txt", o.verbose);
+        exportAchievements(data, folder + "achievements.txt", o.verbose);
+        exportDungeons(data, folder + "dungeons.txt", o.verbose);
         exportAreaTriggers(data, folder + "areatriggers.txt", o.verbose);
         exportEmotes(data, folder + "emotes.txt", o.verbose);
         exportSky(data, folder + "sky.txt", o.verbose);
@@ -218,6 +222,14 @@ int convertAll(const Options& oIn, const DataDir& data, const AllOptions& ao, Ui
     if (!parts) {
         std::fprintf(stderr, "cannot write the pool %scommon.w3dp\n", folder.c_str());
         return 3;
+    }
+    {   // the app takes characters.w3dp (update-characters.bat) over the pool's player models: written here too, so that one
+        // left on the card from an earlier converter is replaced by this run's
+        PackWriter chars;
+        ConvStats cst;
+        const size_t models = convertCharacterModels(o, data, chars, cst), shapes = addObjectShapes(o, data, chars);
+        if ((models || shapes) && !chars.write(folder + "characters.w3dp"))
+            std::fprintf(stderr, "cannot write %scharacters.w3dp\n", folder.c_str());
     }
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     uint64_t mapBytes = 0;

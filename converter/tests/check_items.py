@@ -16,7 +16,7 @@ def item(did):
     k = (F("ITEM"), did)
     if k not in E: return None
     off, size = E[k]
-    assert size == 148, size
+    assert size == 164, size   # 148 + the Blood Elf and Draenei helmets
     v = struct.unpack_from("<4B16I2I2I16I", b, off)
     return dict(gg=v[0:3], hide=v[3], img=[v[4:12], v[12:20]], cape=v[20:22], model=v[22:24], helm=v[24:40])
 def cimg(i):

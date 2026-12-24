@@ -264,8 +264,51 @@ bool srpCompute(const std::string& account, const std::string& password, const B
 }
 
 // ================================================================== header cipher
+Bytes hmacSha1(const Bytes& key, const Bytes& data) {
+    Bytes k = key.size() > 64 ? sha1(key) : key;
+    k.resize(64, 0);
+    Bytes in(64), out(64);
+    for (int i = 0; i < 64; ++i) { in[i] = k[i] ^ 0x36; out[i] = k[i] ^ 0x5C; }
+    in.insert(in.end(), data.begin(), data.end());
+    const Bytes h = sha1(in);
+    out.insert(out.end(), h.begin(), h.end());
+    return sha1(out);
+}
+
+void Arc4::init(const Bytes& key) {
+    for (int k = 0; k < 256; ++k) s_[k] = (uint8_t)k;
+    uint8_t j = 0;
+    for (int k = 0; k < 256 && !key.empty(); ++k) {
+        j = (uint8_t)(j + s_[k] + key[k % key.size()]);
+        std::swap(s_[k], s_[j]);
+    }
+    i_ = j_ = 0;
+}
+
+void Arc4::process(uint8_t* d, size_t n) {
+    for (size_t k = 0; k < n; ++k) {
+        i_ = (uint8_t)(i_ + 1);
+        j_ = (uint8_t)(j_ + s_[i_]);
+        std::swap(s_[i_], s_[j_]);
+        d[k] ^= s_[(uint8_t)(s_[i_] + s_[j_])];
+    }
+}
+
+void HeaderCipher::initWotlk(const Bytes& K) {
+    static const uint8_t kSend[16] = {0xC2, 0xB3, 0x72, 0x3C, 0xC6, 0xAE, 0xD9, 0xB5, 0x34, 0x3C, 0x53, 0xEE, 0x2F, 0x43, 0x67, 0xCE};
+    static const uint8_t kRecv[16] = {0xCC, 0x98, 0xAE, 0x04, 0xE8, 0x97, 0xEA, 0xCA, 0x12, 0xDD, 0xC0, 0x93, 0x42, 0x91, 0x53, 0x57};
+    send_.init(hmacSha1(Bytes(kSend, kSend + 16), K));
+    recv_.init(hmacSha1(Bytes(kRecv, kRecv + 16), K));
+    uint8_t drop[1024] = {};
+    send_.process(drop, sizeof drop);
+    recv_.process(drop, sizeof drop);
+    wotlk_ = true;
+    on_ = !K.empty();
+}
+
 void HeaderCipher::encrypt(uint8_t* d, size_t n) {
     if (!on_) return;
+    if (wotlk_) { send_.process(d, n); return; }
     for (size_t i = 0; i < n; ++i) {
         uint8_t x = (uint8_t)((d[i] ^ key_[si_]) + sp_);
         si_ = (si_ + 1) % key_.size();
@@ -275,6 +318,7 @@ void HeaderCipher::encrypt(uint8_t* d, size_t n) {
 
 void HeaderCipher::decrypt(uint8_t* d, size_t n) {
     if (!on_) return;
+    if (wotlk_) { recv_.process(d, n); return; }
     for (size_t i = 0; i < n; ++i) {
         uint8_t e = d[i];
         d[i] = (uint8_t)((e - rp_) ^ key_[ri_]);

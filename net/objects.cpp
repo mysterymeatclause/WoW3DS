@@ -41,6 +41,202 @@ bool finite3(const Vec3f& v) { return std::isfinite(v.x) && std::isfinite(v.y) &
 
 }  // namespace
 
+// ------------------------------------------------------------------ update field numbers
+namespace UF {
+uint16_t OBJECT_GUID = 0;
+uint16_t OBJECT_TYPE = 2;
+uint16_t OBJECT_ENTRY = 3;
+uint16_t OBJECT_SCALE_X = 4;
+uint16_t UNIT_TARGET = 16;
+uint16_t UNIT_HEALTH = 22;
+uint16_t UNIT_POWER1 = 23;
+uint16_t UNIT_MAXHEALTH = 28;
+uint16_t UNIT_MAXPOWER1 = 29;
+uint16_t UNIT_LEVEL = 34;
+uint16_t UNIT_FACTIONTEMPLATE = 35;
+uint16_t UNIT_BYTES_0 = 36;
+uint16_t UNIT_FIELD_BASE_MANA = 0xF000;
+uint16_t PLAYER_FIELD_GLYPHS_1 = 0xF000, PLAYER_GLYPHS_ENABLED = 0xF000;
+uint16_t UNIT_VIRTUAL_ITEM_SLOT_DISPLAY = 37;
+uint16_t UNIT_VIRTUAL_ITEM_INFO = 40;
+uint16_t UNIT_VIRTUAL_ITEM_SLOT_ID = kNone;   // 3.3.5a: item entries, asked from the server like a player's
+uint16_t UNIT_FLAGS = 46;
+uint16_t UNIT_FIELD_AURA = 47;
+uint16_t UNIT_FIELD_AURAFLAGS = 95;
+uint16_t UNIT_FIELD_AURALEVELS = 101;
+uint16_t UNIT_FIELD_AURAAPPLICATIONS = 113;
+uint16_t UNIT_BOUNDINGRADIUS = 129;
+uint16_t UNIT_COMBATREACH = 130;
+uint16_t UNIT_DISPLAYID = 131;
+uint16_t UNIT_NATIVEDISPLAYID = 132;
+uint16_t UNIT_FIELD_CHANNEL_OBJECT = 20;
+uint16_t UNIT_FIELD_SUMMON = 8;
+uint16_t UNIT_FIELD_SUMMONEDBY = 12, UNIT_FIELD_CREATEDBY = 14;
+uint16_t UNIT_FIELD_PETNUMBER = 139;
+uint16_t UNIT_MOUNTDISPLAYID = 133;
+uint16_t UNIT_BYTES_1 = 138;
+uint32_t BYTES_1_CREEP = 0x02000000u;
+uint8_t BANK_ITEM_END = 63, BANK_BAG_END = 69;
+uint16_t UNIT_DYNAMIC_FLAGS = 143;
+uint16_t UNIT_CHANNEL_SPELL = 144;
+uint16_t UNIT_NPC_FLAGS = 147;
+uint16_t UNIT_NPC_EMOTESTATE = 148;
+uint16_t UNIT_END = 188;
+uint16_t PLAYER_FLAGS = 190;
+uint16_t PLAYER_SELF_RES_SPELL = 0;
+uint16_t PLAYER_FIELD_ARENA_TEAM_INFO = 0, PLAYER_FIELD_HONOR_CURRENCY = 0, PLAYER_FIELD_ARENA_CURRENCY = 0;
+uint16_t PLAYER_CHOSEN_TITLE = 0, PLAYER_FIELD_KNOWN_TITLES = 0;
+uint16_t PLAYER_BYTES = 193;
+uint16_t PLAYER_BYTES_2 = 194;
+uint16_t PLAYER_VISIBLE_ITEM_1_0 = 260;
+uint16_t PLAYER_VISIBLE_ITEM_STRIDE = 12;
+uint16_t PLAYER_FIELD_INV_SLOT_HEAD = 486;
+uint16_t PLAYER_XP = 716;
+uint16_t PLAYER_NEXT_LEVEL_XP = 717;
+uint16_t PLAYER_REST_STATE_EXPERIENCE = 1175;
+uint16_t PLAYER_FIELD_COINAGE = 1176;
+uint16_t PLAYER_SKILL_INFO_1_1 = 718;
+uint16_t PLAYER_CHARACTER_POINTS1 = 1102;
+uint16_t PLAYER_QUEST_LOG_1_1 = 198;
+uint16_t PLAYER_GUILDID = 191;
+uint16_t UNIT_FIELD_BYTES_2 = kNone;   // (3.3.5a: the pet rename bit; 1.12 keeps it in UNIT_FLAGS)
+uint16_t PLAYER_END = 1282;
+uint16_t ITEM_FIELD_OWNER = 6;
+uint16_t ITEM_FIELD_CONTAINED = 8;
+uint16_t ITEM_FIELD_STACK_COUNT = 14;
+uint16_t ITEM_FIELD_DURABILITY = 46;
+uint16_t ITEM_FIELD_MAXDURABILITY = 47;
+uint16_t CONTAINER_FIELD_NUM_SLOTS = 48;
+uint16_t CONTAINER_FIELD_SLOT_1 = 50;
+uint16_t ITEM_FIELD_ENCHANTMENT = 22;
+uint16_t ITEM_FIELD_ENCHANTMENT_STRIDE = 3;
+uint16_t ITEM_FIELD_ENCHANTMENT_COUNT = 7;
+uint16_t CORPSE_FIELD_OWNER = 6;
+uint16_t CORPSE_FIELD_FACING = 8;
+uint16_t CORPSE_FIELD_POS_X = 9;
+uint16_t CORPSE_FIELD_DISPLAY_ID = 12;
+uint16_t CORPSE_FIELD_ITEM = 13;
+uint16_t CORPSE_FIELD_BYTES_1 = 32;
+uint16_t CORPSE_FIELD_BYTES_2 = 33;
+uint16_t CORPSE_FIELD_GUILD = 34;
+uint16_t CORPSE_FIELD_FLAGS = 35;
+uint16_t CORPSE_FIELD_DYNAMIC_FLAGS = 36;
+uint16_t DYNAMICOBJECT_CASTER = 6;
+uint16_t DYNAMICOBJECT_BYTES = 8;
+uint16_t DYNAMICOBJECT_SPELLID = 9;
+uint16_t DYNAMICOBJECT_RADIUS = 10;
+uint16_t DYNAMICOBJECT_POS_X = 11;
+uint16_t DYNAMICOBJECT_FACING = 14;
+uint16_t GAMEOBJECT_CREATED_BY = 6;
+uint16_t GAMEOBJECT_DISPLAYID = 8;
+uint16_t GAMEOBJECT_FLAGS = 9;
+uint16_t GAMEOBJECT_ROTATION = 10;
+uint16_t GAMEOBJECT_STATE = 14;
+uint16_t GAMEOBJECT_LEVEL = 0;
+uint16_t GAMEOBJECT_DYN_FLAGS = 19;
+uint16_t GAMEOBJECT_TYPE_ID = 21;
+void select(bool wotlk) {
+    OBJECT_GUID = wotlk ? 0 : 0;
+    OBJECT_TYPE = wotlk ? 2 : 2;
+    OBJECT_ENTRY = wotlk ? 3 : 3;
+    OBJECT_SCALE_X = wotlk ? 4 : 4;
+    UNIT_TARGET = wotlk ? 18 : 16;
+    UNIT_HEALTH = wotlk ? 24 : 22;
+    UNIT_POWER1 = wotlk ? 25 : 23;
+    UNIT_MAXHEALTH = wotlk ? 32 : 28;
+    UNIT_MAXPOWER1 = wotlk ? 33 : 29;
+    UNIT_LEVEL = wotlk ? 54 : 34;
+    UNIT_FACTIONTEMPLATE = wotlk ? 55 : 35;
+    UNIT_BYTES_0 = wotlk ? 23 : 36;
+    UNIT_FIELD_BASE_MANA = wotlk ? 120 : kNone;
+    PLAYER_FIELD_GLYPHS_1 = wotlk ? 1318 : kNone;
+    PLAYER_GLYPHS_ENABLED = wotlk ? 1324 : kNone;
+    UNIT_VIRTUAL_ITEM_SLOT_DISPLAY = wotlk ? kNone : 37;
+    UNIT_VIRTUAL_ITEM_INFO = wotlk ? kNone : 40;
+    UNIT_VIRTUAL_ITEM_SLOT_ID = wotlk ? 56 : kNone;
+    UNIT_FLAGS = wotlk ? 59 : 46;
+    UNIT_FIELD_AURA = wotlk ? kNone : 47;
+    UNIT_FIELD_AURAFLAGS = wotlk ? kNone : 95;
+    UNIT_FIELD_AURALEVELS = wotlk ? kNone : 101;
+    UNIT_FIELD_AURAAPPLICATIONS = wotlk ? kNone : 113;
+    UNIT_BOUNDINGRADIUS = wotlk ? 65 : 129;
+    UNIT_COMBATREACH = wotlk ? 66 : 130;
+    UNIT_DISPLAYID = wotlk ? 67 : 131;
+    UNIT_NATIVEDISPLAYID = wotlk ? 68 : 132;
+    UNIT_FIELD_CHANNEL_OBJECT = wotlk ? 20 : 20;
+    UNIT_FIELD_SUMMONEDBY = wotlk ? 14 : 12;
+    UNIT_FIELD_CREATEDBY = wotlk ? 16 : 14;
+    UNIT_FIELD_SUMMON = wotlk ? 8 : 8;
+    UNIT_FIELD_PETNUMBER = wotlk ? 75 : 139;
+    UNIT_MOUNTDISPLAYID = wotlk ? 69 : 133;
+    UNIT_BYTES_1 = wotlk ? 74 : 138;
+    BANK_ITEM_END = wotlk ? 67 : 63;
+    BANK_BAG_END = wotlk ? 74 : 69;
+    BYTES_1_CREEP = wotlk ? 0x00020000u : 0x02000000u;   // UNIT_STAND_FLAGS_CREEP: byte 2 (1.12: byte 3)
+    UNIT_DYNAMIC_FLAGS = wotlk ? 79 : 143;
+    UNIT_CHANNEL_SPELL = wotlk ? 22 : 144;
+    UNIT_NPC_FLAGS = wotlk ? 82 : 147;   // 3.3.5a's bits are turned into 1.12's as they arrive
+    UNIT_NPC_EMOTESTATE = wotlk ? 83 : 148;
+    UNIT_END = wotlk ? 148 : 188;
+    PLAYER_FLAGS = wotlk ? 150 : 190;
+    PLAYER_SELF_RES_SPELL = wotlk ? 1199 : 0;
+    PLAYER_FIELD_ARENA_TEAM_INFO = wotlk ? 1256 : 0;
+    PLAYER_FIELD_HONOR_CURRENCY = wotlk ? 1277 : 0;
+    PLAYER_FIELD_ARENA_CURRENCY = wotlk ? 1278 : 0;
+    PLAYER_CHOSEN_TITLE = wotlk ? 321 : 0;
+    PLAYER_FIELD_KNOWN_TITLES = wotlk ? 626 : 0;
+    PLAYER_BYTES = wotlk ? 153 : 193;
+    PLAYER_BYTES_2 = wotlk ? 154 : 194;
+    PLAYER_VISIBLE_ITEM_1_0 = wotlk ? 283 : 260;
+    PLAYER_VISIBLE_ITEM_STRIDE = wotlk ? 2 : 12;
+    PLAYER_FIELD_INV_SLOT_HEAD = wotlk ? 324 : 486;
+    PLAYER_XP = wotlk ? 634 : 716;
+    PLAYER_NEXT_LEVEL_XP = wotlk ? 635 : 717;
+    PLAYER_REST_STATE_EXPERIENCE = wotlk ? 1169 : 1175;
+    PLAYER_FIELD_COINAGE = wotlk ? 1170 : 1176;
+    PLAYER_SKILL_INFO_1_1 = wotlk ? kNone : 718;
+    PLAYER_CHARACTER_POINTS1 = wotlk ? kNone : 1102;
+    PLAYER_QUEST_LOG_1_1 = wotlk ? 158 : 198;
+    PLAYER_GUILDID = wotlk ? 151 : 191;
+    UNIT_FIELD_BYTES_2 = wotlk ? 122 : kNone;
+    PLAYER_END = wotlk ? 1326 : 1282;
+    ITEM_FIELD_OWNER = wotlk ? 6 : 6;
+    ITEM_FIELD_CONTAINED = wotlk ? 8 : 8;
+    ITEM_FIELD_STACK_COUNT = wotlk ? 14 : 14;
+    ITEM_FIELD_DURABILITY = wotlk ? 60 : 46;
+    ITEM_FIELD_MAXDURABILITY = wotlk ? 61 : 47;
+    CONTAINER_FIELD_NUM_SLOTS = wotlk ? 64 : 48;
+    CONTAINER_FIELD_SLOT_1 = wotlk ? 66 : 50;
+    ITEM_FIELD_ENCHANTMENT = wotlk ? 22 : 22;
+    ITEM_FIELD_ENCHANTMENT_STRIDE = wotlk ? 3 : 3;
+    ITEM_FIELD_ENCHANTMENT_COUNT = wotlk ? 7 : 7;
+    CORPSE_FIELD_OWNER = wotlk ? 6 : 6;
+    CORPSE_FIELD_FACING = wotlk ? kNone : 8;
+    CORPSE_FIELD_POS_X = wotlk ? kNone : 9;
+    CORPSE_FIELD_DISPLAY_ID = wotlk ? 10 : 12;
+    CORPSE_FIELD_ITEM = wotlk ? 11 : 13;
+    CORPSE_FIELD_BYTES_1 = wotlk ? 30 : 32;
+    CORPSE_FIELD_BYTES_2 = wotlk ? 31 : 33;
+    CORPSE_FIELD_GUILD = wotlk ? 32 : 34;
+    CORPSE_FIELD_FLAGS = wotlk ? 33 : 35;
+    CORPSE_FIELD_DYNAMIC_FLAGS = wotlk ? 34 : 36;
+    DYNAMICOBJECT_CASTER = wotlk ? 6 : 6;
+    DYNAMICOBJECT_BYTES = wotlk ? 8 : 8;
+    DYNAMICOBJECT_SPELLID = wotlk ? 9 : 9;
+    DYNAMICOBJECT_RADIUS = wotlk ? 10 : 10;
+    DYNAMICOBJECT_POS_X = wotlk ? kNone : 11;
+    DYNAMICOBJECT_FACING = wotlk ? kNone : 14;
+    GAMEOBJECT_CREATED_BY = wotlk ? 6 : 6;
+    GAMEOBJECT_DISPLAYID = wotlk ? 8 : 8;
+    GAMEOBJECT_FLAGS = wotlk ? 9 : 9;
+    GAMEOBJECT_ROTATION = wotlk ? 10 : 10;
+    GAMEOBJECT_STATE = wotlk ? 30 : 14;
+    GAMEOBJECT_LEVEL = wotlk ? 16 : 0;
+    GAMEOBJECT_DYN_FLAGS = wotlk ? 14 : 19;
+    GAMEOBJECT_TYPE_ID = wotlk ? 31 : 21;
+}
+}  // namespace UF
+
 const char* objTypeName(ObjType t) {
     static const char* n[] = {"object", "item", "container", "unit", "player", "gameobject", "dynobject", "corpse"};
     return (uint8_t)t < 8 ? n[(uint8_t)t] : "?";
@@ -186,7 +382,8 @@ void ObjectTable::tickTransports(uint32_t nowMs) {
         const TransportPath* path = transports.path(gi->data[0], speed, accel);
         if (!path) continue;
         const uint32_t progress = o.transportProgress + (nowMs - o.posMs);
-        TransportPose p = path->at(progress, transports.period(o.entry(), path->period()));
+        const uint32_t told = UF::GAMEOBJECT_LEVEL ? o.field(UF::GAMEOBJECT_LEVEL) : 0;
+        TransportPose p = path->at(progress, told ? told : transports.period(o.entry(), path->period()));
         if (!p.valid) continue;
         poses_[g] = p;
         o.mv.x = p.x; o.mv.y = p.y; o.mv.z = p.z; o.mv.o = p.o;
@@ -258,7 +455,8 @@ std::vector<ObjectTable::TransportMemory> ObjectTable::transportMemory(uint32_t 
         if (o.type != ObjType::GameObject || o.predicted || !o.hasTransportProgress || !o.displayId() || !o.entry()) continue;
         const GoInfo* gi = goInfo(o.entry());
         if (!gi || gi->type != 15) continue;   // elevators / trams live on TransportAnimation, not on a path
-        out.push_back(TransportMemory{o.entry(), o.displayId(), o.transportProgress + (nowMs - o.posMs), g});
+        out.push_back(TransportMemory{o.entry(), o.displayId(), o.transportProgress + (nowMs - o.posMs), g,
+                                      UF::GAMEOBJECT_LEVEL ? o.field(UF::GAMEOBJECT_LEVEL) : 0});
     }
     return out;
 }
@@ -275,6 +473,7 @@ uint64_t ObjectTable::restoreTransport(const TransportMemory& m, uint32_t nowMs)
     o.fields[UF::OBJECT_ENTRY] = m.entry;
     o.fields[UF::GAMEOBJECT_DISPLAYID] = m.display;
     o.fields[UF::GAMEOBJECT_TYPE_ID] = 15;
+    if (UF::GAMEOBJECT_LEVEL) o.fields[UF::GAMEOBJECT_LEVEL] = m.period;
     o.transportProgress = m.progress;
     o.hasTransportProgress = true;
     o.posMs = nowMs;
@@ -383,6 +582,17 @@ void ObjectTable::applyNames(WorldObject& o) {
     }
 }
 
+// UNIT_NPC_FLAG_* of 3.3.5a (AzerothCore UnitDefines.h) in 1.12's bits.
+static uint32_t npcFlagsFromWotlk(uint32_t f) {
+    static const uint32_t map[][2] = {{0x1, 0x1}, {0x2, 0x2}, {0x70, 0x10}, {0xF80, 0x4}, {0x1000, 0x4000},
+        {0x2000, 0x8}, {0x4000, 0x20}, {0x8000, 0x40}, {0x10000, 0x80}, {0x20000, 0x100}, {0x40000, 0x200},
+        {0x80000, 0x400}, {0x100000, 0x800}, {0x200000, 0x1000}, {0x400000, 0x2000}};
+    uint32_t out = 0;
+    for (const auto& m : map)
+        if (f & m[0]) out |= m[1];
+    return out;
+}
+
 bool ObjectTable::parseFields(Reader& r, WorldObject* o) {
     uint8_t maskCount = r.u8();
     if (r.bad) return false;
@@ -399,14 +609,91 @@ bool ObjectTable::parseFields(Reader& r, WorldObject* o) {
             uint32_t idx = (uint32_t)b * 32 + (uint32_t)bit;
             uint32_t v = r.u32();
             if (o && idx < cap) {
-                const bool known = o->fields.size() > UF::GAMEOBJECT_TYPE_ID;   // false while a create block is still being read
+                const bool known = o->fields.size() > (wotlk ? 31u : UF::GAMEOBJECT_TYPE_ID);   // false while a create block is still being read
                 if (o->fields.size() <= idx) o->fields.resize(idx + 1, 0);
                 if (idx == UF::GAMEOBJECT_STATE && o->type == ObjType::GameObject && known && o->fields[idx] != v)
                     o->stateChangeMs = nowMs_ ? nowMs_ : 1;   // a change we saw happen (not the first value of a new object)
+                if (wotlk && o->type == ObjType::Unit && idx == UF::UNIT_NPC_FLAGS) v = npcFlagsFromWotlk(v);
                 o->fields[idx] = v;
+                if (wotlk && o->type == ObjType::GameObject && idx == 17) {   // GAMEOBJECT_BYTES_1: state, type
+                    if (o->fields.size() < 32) o->fields.resize(32, 0);
+                    const uint32_t state = v & 0xFF;
+                    if (known && o->fields[UF::GAMEOBJECT_STATE] != state) o->stateChangeMs = nowMs_ ? nowMs_ : 1;
+                    o->fields[UF::GAMEOBJECT_STATE] = state;
+                    o->fields[UF::GAMEOBJECT_TYPE_ID] = (v >> 8) & 0xFF;
+                }
             }
         }
     }
+    return !r.bad;
+}
+
+// 3.3.5a's movement block (AzerothCore Object::BuildMovementUpdate).
+bool ObjectTable::parseMovementBlockWotlk(Reader& r, WorldObject& o, uint32_t nowMs) {
+    const uint16_t uf = r.u16();
+    if (uf & 0x0001) o.self = true;
+    if (uf & 0x0020) {   // living
+        MovementInfo& m = o.mv;
+        if (!readMovementInfoWotlk(r, m)) return false;
+        float sp[9];
+        for (float& v : sp) v = r.f32();   // walk, run, run back, swim, swim back, flight, flight back, turn, pitch
+        o.speeds.walk = sp[0]; o.speeds.run = sp[1]; o.speeds.runBack = sp[2];
+        o.speeds.swim = sp[3]; o.speeds.swimBack = sp[4]; o.speeds.turn = sp[7]; o.speeds.flight = sp[5]; o.speeds.flightBack = sp[6];
+        o.hasPos = true;
+        o.posMs = nowMs;
+        o.pathActive = false;
+        if (m.flags & MoveFlag::SplineEnabled) {
+            const uint32_t sf = r.u32();
+            o.pathHasFinalO = false;
+            if (sf & 0x00020000) { o.pathFinalO = r.f32(); o.pathHasFinalO = true; }
+            else if (sf & 0x00010000) r.skip(8);
+            else if (sf & 0x00008000) r.skip(12);
+            const uint32_t passed = r.u32(), dur = r.u32();
+            o.pathSplineId = r.u32();
+            r.skip(16);   // duration mods, vertical acceleration, effect start
+            const uint32_t count = r.u32();
+            if (r.bad || count > 1024) { stats.lastError = "bad spline in movement block"; return false; }
+            std::vector<Vec3f> pts;
+            for (uint32_t i = 0; i < count; ++i) pts.push_back(readVec(r));
+            r.u8();   // spline mode
+            const Vec3f end = readVec(r);
+            if (r.bad) return false;
+            // the first and last nodes are the spline's control points
+            o.path.clear();
+            o.path.push_back({m.x, m.y, m.z});
+            for (size_t i = 1; i + 1 < pts.size(); ++i) if (finite3(pts[i])) o.path.push_back(pts[i]);
+            if (finite3(end) && (end.x || end.y || end.z)) o.path.push_back(end);
+            if (o.path.size() >= 2 && dur > passed) {
+                o.pathStartMs = nowMs;
+                o.pathDurMs = dur - passed;
+                o.pathSmooth = (sf & 0x00042000) != 0;
+                o.pathActive = true;
+            }
+        }
+    } else if (uf & 0x0100) {   // position
+        const uint64_t transport = r.packedGuid();
+        o.mv.x = r.f32(); o.mv.y = r.f32(); o.mv.z = r.f32();
+        const float tx = r.f32(), ty = r.f32(), tz = r.f32();
+        o.mv.o = r.f32();
+        r.f32();   // corpse facing
+        if (transport) { o.mv.transportGuid = transport; o.mv.tx = tx; o.mv.ty = ty; o.mv.tz = tz; }
+        o.hasPos = true;
+        o.posMs = nowMs;
+    } else if (uf & 0x0040) {   // stationary
+        o.mv.x = r.f32(); o.mv.y = r.f32(); o.mv.z = r.f32(); o.mv.o = r.f32();
+        o.hasPos = true;
+        o.posMs = nowMs;
+    }
+    if (uf & 0x0008) r.u32();
+    if (uf & 0x0010) r.u32();
+    if (uf & 0x0004) r.packedGuid();   // target
+    if (uf & 0x0002) {   // transport path progress
+        o.transportProgress = r.u32();
+        o.hasTransportProgress = true;
+        o.stationary[0] = o.mv.x; o.stationary[1] = o.mv.y; o.stationary[2] = o.mv.z; o.stationary[3] = o.mv.o;
+    }
+    if (uf & 0x0080) r.skip(8);   // vehicle id and facing
+    if (uf & 0x0200) o.packedRotation = r.u64();
     return !r.bad;
 }
 
@@ -484,6 +771,11 @@ bool ObjectTable::parseMovementBlock(Reader& r, WorldObject& o, uint32_t nowMs, 
 }
 
 bool ObjectTable::parseMovementOrCreate(Reader& r, WorldObject& o, uint32_t nowMs, bool withFields) {
+    if (wotlk) {
+        if (!parseMovementBlockWotlk(r, o, nowMs) || (withFields && !parseFields(r, &o))) return false;
+        if (withFields && o.type == ObjType::GameObject) finishGameObjectWotlk(o);
+        return true;
+    }
     if (!turtle) return parseMovementBlock(r, o, nowMs) && (!withFields || parseFields(r, &o));
     // 6.58: Turtle's layout first (a u32 after the transport position), then 1.12's, as WoWee (TurtlePacketParsers::parseUpdateObject).
     // They differ only for a unit on a transport; the whole block (with its fields) decides.
@@ -498,11 +790,25 @@ bool ObjectTable::parseMovementOrCreate(Reader& r, WorldObject& o, uint32_t nowM
     return parseMovementBlock(r, o, nowMs, false) && (!withFields || parseFields(r, &o));
 }
 
+// The quaternion 3.3.5a sends packed in the movement block (x 22 bits, y 21, z 21, w >= 0) goes where 1.12 has its four
+// rotation fields.
+void ObjectTable::finishGameObjectWotlk(WorldObject& o) {
+    if (o.fields.size() < 32) o.fields.resize(32, 0);
+    const int64_t p = (int64_t)o.packedRotation;
+    float q[4];
+    q[0] = (float)(p >> 42) / (float)(1 << 21);
+    q[1] = (float)((int64_t)((uint64_t)p << 22) >> 43) / (float)(1 << 20);
+    q[2] = (float)((int64_t)((uint64_t)p << 43) >> 43) / (float)(1 << 20);
+    const float n = q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
+    q[3] = n < 1.0f ? std::sqrt(1.0f - n) : 0.0f;
+    for (int i = 0; i < 4; ++i) memcpy(&o.fields[UF::GAMEOBJECT_ROTATION + i], &q[i], 4);
+}
+
 bool ObjectTable::parseUpdate(const uint8_t* p, size_t n, uint32_t nowMs) {
     nowMs_ = nowMs;
     Reader r(p, n);
     uint32_t count = r.u32();
-    r.u8();   // has transport
+    if (!wotlk) r.u8();   // has transport
     if (r.bad || count > 4096) { stats.lastError = "bad update header"; return false; }
     {   // 7.28: packet summary for the perf log
         BlockNote s;
@@ -527,7 +833,7 @@ bool ObjectTable::parseUpdate(const uint8_t* p, size_t n, uint32_t nowMs) {
                 break;
             }
             case UPD_MOVEMENT: {
-                uint64_t g = r.u64();   // full GUID here, unlike every other block
+                uint64_t g = wotlk ? r.packedGuid() : r.u64();   // 1.12: full GUID here, unlike every other block
                 { BlockNote bn; bn.type = 1; bn.guid = g; noteBlock(bn); }   // 7.28
                 WorldObject tmp;
                 WorldObject* o = find(g);
@@ -598,6 +904,7 @@ bool ObjectTable::parseUpdate(const uint8_t* p, size_t n, uint32_t nowMs) {
 
 bool ObjectTable::parseMonsterMove(Reader& r, uint32_t nowMs) {
     uint64_t g = r.packedGuid();
+    if (wotlk) r.u8();
     Vec3f start = readVec(r);
     const uint32_t splineId = r.u32();   // 7.20: echoed back in CMSG_MOVE_SPLINE_DONE
     uint8_t kind = r.u8();
@@ -629,16 +936,20 @@ bool ObjectTable::parseMonsterMove(Reader& r, uint32_t nowMs) {
         default: return false;
     }
     uint32_t flags = r.u32();
+    if (wotlk && (flags & 0x00200000u)) { r.u8(); r.u32(); }   // animation: type, start time
     if (turtle && (flags & 0x00400000u)) { r.u8(); r.u32(); }   // 6.58: Turtle's Animation: type, start time (WoWee readSplineBodyHead)
     uint32_t dur = r.u32();
     if (turtle && (flags & 0x00000800u)) { r.f32(); r.u32(); }  // Parabolic: vertical acceleration, start time
+    if (wotlk && (flags & 0x00000800u)) { r.f32(); r.u32(); }   // parabolic
     uint32_t count = r.u32();
     if (r.bad || count == 0 || count > 1000) return false;
     // Uncompressed (Catmull-Rom/flying/cyclic): count absolute points.
     // Linear: destination, then count-1 packed offsets from the midpoint.
     size_t left = r.left();
     bool uncompressed;
-    if (left == (size_t)count * 12) uncompressed = true;
+    const uint32_t smoothBits = wotlk ? 0x00042000u : (uint32_t)SPLINE_FLYING;   // 3.3.5a: flying 0x2000, catmull-rom 0x40000
+    if (wotlk) uncompressed = (flags & smoothBits) != 0;
+    else if (left == (size_t)count * 12) uncompressed = true;
     else if (left == 12 + (size_t)(count - 1) * 4) uncompressed = false;
     else uncompressed = (flags & (SPLINE_FLYING | SPLINE_CATMULLROM | SPLINE_CYCLIC | SPLINE_ENTER_CYCLE)) != 0;
     std::vector<Vec3f> path;
@@ -654,7 +965,7 @@ bool ObjectTable::parseMonsterMove(Reader& r, uint32_t nowMs) {
     if (r.bad) return false;
     for (auto& p : path) if (!finite3(p)) return false;
     o.path = std::move(path);
-    o.pathSmooth = (flags & SPLINE_FLYING) != 0;
+    o.pathSmooth = (flags & smoothBits) != 0;
     o.pathStartMs = nowMs;
     o.pathDurMs = dur;
     o.pathActive = true;
@@ -737,7 +1048,11 @@ bool ObjectTable::handle(uint16_t op, const Bytes& data, uint32_t nowMs) {
         }
         case ObjOp::SMSG_NAME_QUERY_RESPONSE: {
             Reader r(data);
-            uint64_t g = r.u64();
+            uint64_t g;
+            if (wotlk) {
+                g = r.packedGuid();
+                if (r.u8()) return true;   // unknown
+            } else g = r.u64();
             std::string name = r.cstr();
             if (name.empty()) return true;
             playerNames_[g] = name;
@@ -752,11 +1067,13 @@ bool ObjectTable::handle(uint16_t op, const Bytes& data, uint32_t nowMs) {
             std::string name = r.cstr();
             r.cstr(); r.cstr(); r.cstr();
             std::string sub = r.cstr();
+            if (wotlk) r.cstr();   // icon name
             creatureNames_[entry] = {name, sub};
             const uint32_t tflags = r.u32();   // type flags (0x1 tameable, 0x100 herb, 0x200 mine)
             if (!r.bad) creatureTypeFlags_[entry] = tflags;
             const uint32_t ctype = r.u32();
-            r.u32();   // family
+            const uint32_t family = r.u32();
+            if (!r.bad) creatureFamily_[entry] = family;
             const uint32_t rank = r.u32();
             const uint8_t rk = r.bad || rank > 4 ? 0 : (uint8_t)rank, ct = r.bad || ctype > 255 ? 0 : (uint8_t)ctype;
             creatureRank_[entry] = {rk, ct};
@@ -775,7 +1092,8 @@ bool ObjectTable::handle(uint16_t op, const Bytes& data, uint32_t nowMs) {
             std::string name = r.cstr();
             goNames_[entry] = name;
             r.cstr(); r.cstr(); r.cstr();   // name2..4
-            if (r.left() > 96) r.cstr();     // 1.12.1: the icon name
+            if (wotlk) { r.cstr(); r.cstr(); r.cstr(); }   // icon name, cast bar caption, unk
+            else if (r.left() > 96) r.cstr();     // 1.12.1: the icon name
             for (int k = 0; k < 24 && r.left() >= 4; ++k) gi.data[k] = r.u32();
             goInfo_[entry] = gi;
             for (auto& [g, o] : objs_)
@@ -791,7 +1109,9 @@ bool ObjectTable::handle(uint16_t op, const Bytes& data, uint32_t nowMs) {
         uint64_t g = r.packedGuid();
         MovementInfo m;
         const size_t start = r.pos;
-        if (turtle) {
+        if (wotlk) {
+            if (!readMovementInfoWotlk(r, m)) return true;
+        } else if (turtle) {
             if (!readMovementInfo(r, m, true) || r.left() != 0) {
                 r.pos = start; r.bad = false; m = MovementInfo{};
                 if (!readMovementInfo(r, m)) return true;

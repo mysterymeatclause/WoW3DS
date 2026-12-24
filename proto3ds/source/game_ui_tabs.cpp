@@ -6,6 +6,8 @@
 #include <algorithm>
 
 #include "game_ui.hpp"
+#include "glue_data.hpp"
+#include "data_dir.hpp"
 #include "text.hpp"
 #include "ui_style.hpp"
 
@@ -99,20 +101,24 @@ std::string secs(uint32_t ms) {
 // ------------------------------------------------------------------ Combat: party, target of target, auras, cooldowns, nearby
 void GameUi::drawCombat(w3n::GameSession& g, const Input& in) {
     const int L = 4, LW = 154, R = 164, RW = 152;
-    const int stripH = g.pet.active ? 36 : 0;   // UI stage 13: the pet's buttons take the bottom
+    const int stripH = g.vehicle() ? 62 : g.pet.active || g.driving() ? 36 : 0;   // the pet's or vehicle's buttons take the bottom
     const int limitY = kTabY - stripH;
     rows_.clear();
+    if (meterView_) { drawMeter(g, in); return; }
     list_.text(L, kTop + 2, tr("Group and nearby", "Группа и рядом"), kGold);
     int y = kTop + 14;
-    // party members first
+    // party members first; a raid gets one small row per group
+    if (g.party.raid) y = drawRaidFrames(g, L, y, limitY);
     for (const w3n::PartyMember& pm : g.party.members) {
-        if (y > limitY - 26) break;
+        if (g.party.raid || y > limitY - 26) break;
         w3n::PartyMember v = g.memberView(pm);
         const bool tgt = g.target() == pm.guid;
         list_.rect(L, y, LW, 24, tgt ? kRowSel : kRow);
         if (tgt) list_.outline(L, y, LW, 24, kGold);
         std::string nm = (g.party.leader == pm.guid ? "◆" : "") + pm.name;
-        list_.textFit(L + 3, y + 1, nm, 110, !pm.online() ? kGrey : kText, false);
+        const int mk = g.markOf(pm.guid), mw = mk >= 0 ? 12 : 0;
+        if (mk >= 0) list_.mark(L + 3, y + 2, 9, mk);
+        list_.textFit(L + 3 + mw, y + 1, nm, 110 - mw, !pm.online() ? kGrey : kText, false);
         if (v.level) list_.textRight(L + LW - 3, y + 1, std::to_string(v.level), kGold, false);
         if (!pm.online()) list_.text(L + 3, y + 12, tr("Offline", "Не в сети"), kGrey, false);
         else if (pm.status & 0x8) list_.text(L + 3, y + 12, tr("Ghost", "Призрак"), kCyan, false);
@@ -129,7 +135,7 @@ void GameUi::drawCombat(w3n::GameSession& g, const Input& in) {
     struct Near { float d; const w3n::WorldObject* o; };
     std::vector<Near> near;
     for (auto& [guid, o] : g.objects.all()) {
-        if (o.self || !o.hasPos || !o.isUnitLike() || g.inParty(guid)) continue;
+        if (o.self || !o.hasPos || !o.isUnitLike() || g.inParty(guid) || g.hiddenUnit(o)) continue;
         float p[3];
         o.positionAt(in.nowMs, p);
         near.push_back({dist3(p, in.pos), &o});
@@ -142,7 +148,9 @@ void GameUi::drawCombat(w3n::GameSession& g, const Input& in) {
         list_.rect(L, y, LW, 22, tgt ? kRowSel : kRowAlt);
         if (tgt || aimed) list_.outline(L, y, LW, 22, tgt ? kGold : kCyan);
         std::string nm = o.name.empty() ? std::string("...") : o.name;
-        list_.textFit(L + 3, y + 1, nm, 100, reactionColor(g, o), false);
+        const int mk = g.markOf(o.guid), mw = mk >= 0 ? 12 : 0;
+        if (mk >= 0) list_.mark(L + 3, y + 2, 9, mk);
+        list_.textFit(L + 3 + mw, y + 1, nm, 100 - mw, reactionColor(g, o), false);
         char b[24];
         snprintf(b, sizeof b, "%.0f%s", n.d, tr("yd", "м"));
         list_.textRight(L + LW - 3, y + 1, b, kGrey, false);
@@ -158,6 +166,7 @@ void GameUi::drawCombat(w3n::GameSession& g, const Input& in) {
     // right column: target of target
     int ry = kTop + 2;
     list_.text(R, ry, tr("Target of target", "Цель цели"), kGold);
+    btn(R + RW - 42, ry - 2, 42, 13, tr("Meter", "Урон"), Act::Meter, 1, Style::Toggle, Font::Small);
     ry += 12;
     window(R, ry, RW, 26);
     const w3n::WorldObject* t = g.objects.find(g.target());
@@ -219,9 +228,36 @@ void GameUi::drawCombat(w3n::GameSession& g, const Input& in) {
 // Orders (attack / follow / stay), stances (passive / defensive / aggressive), the pet's castable spells (the server's bar
 // slots 3..6) and the button that opens the pet window. Tap = do it; drag onto the crossbars = bind it.
 int GameUi::petStrip(w3n::GameSession& g, const Input& in) {
-    if (!g.pet.active) return 0;
+    if (!g.pet.active && !g.vehicle()) return 0;
     const int y = kTabY - 31, cell = 26, gap = 2;
     list_.rect(2, y - 4, kTouchW - 4, 34, kRowAlt);
+    if (g.vehicle() || g.driving()) {   // 3.3.5a: the vehicle's abilities, and the way off
+        int vx = 5;
+        for (int slot = 0; g.pet.active && slot < 6; ++slot) {
+            const uint32_t sp = w3n::PetState::spellOf(g.pet.bar[slot]);
+            if (!sp) continue;
+            const uint32_t cd = g.petCooldownLeftMs(sp, in.nowMs);
+            iconBox(vx, y, cell, spellIcon(sp), g.spellNames.name(sp), kFrameDim, cd > 1500);
+            if (cd > 1500) list_.textCentered(vx + cell / 2, y + 8, secs(cd), kYellow, true);
+            Button& b = region(vx, y, cell, cell, Act::VehicleCast, (int)sp);
+            b.infoKind = 2;
+            b.infoId = sp;
+            vx += cell + gap;
+        }
+        btn(kTouchW - 84, y, 80, cell, g.vehicle() ? tr("Get off", "Сойти") : tr("Cancel", "Отмена"), Act::VehicleLeave, 0, Style::Danger, Font::Small);
+        if (!g.vehicle()) return 36;
+        // above them: another seat, and how far ahead the guns are aimed (with no target)
+        const int ry = y - 25;
+        list_.rect(2, ry - 3, kTouchW - 4, 24, kRowAlt);
+        list_.text(6, ry + 4, tr("Seat", "Место"), kGold);
+        btn(44, ry, 26, 19, "◀", Act::VehicleSeat, -1, Style::Normal, Font::Small);
+        btn(72, ry, 26, 19, "▶", Act::VehicleSeat, 1, Style::Normal, Font::Small);
+        list_.text(112, ry + 4, tr("Aim", "Дальность"), kGold);
+        btn(176, ry, 30, 19, "-", Act::VehicleRange, -10, g.vehicleRange > 10 ? Style::Normal : Style::Disabled, Font::Normal);
+        list_.textCentered(238, ry + 4, std::to_string(g.vehicleRange) + tr(" yd", " м"), kText);
+        btn(270, ry, 30, 19, "+", Act::VehicleRange, 10, g.vehicleRange < 120 ? Style::Normal : Style::Disabled, Font::Normal);
+        return 62;
+    }
     static const uint32_t kCmds[6] = {kPetCmdAttack, kPetCmdFollow, kPetCmdStay, kPetCmdPassive, kPetCmdDefensive, kPetCmdAggressive};
     int x = 5;
     for (int i = 0; i < 6; ++i) {
@@ -334,7 +370,7 @@ void GameUi::drawMap(w3n::GameSession& g, const Input& in) {
     // 6.63: the areas of the followed quests (Questie's data, questdb.bin): translucent discs in the quest's colour over what its
     // objectives ask for; a finished quest shows where to hand it in
     if (mapQuests_ && !watch_.ids().empty()) {
-        if (!qdbTried_) { qdbTried_ = true; qdb_.open("sdmc:/3ds/w3dproto/questdb.bin"); }
+        if (!qdbTried_) { qdbTried_ = true; qdb_.open(dataPath("questdb.bin").c_str()); }
         auto zoneToWorld = [&](const ui::MapView& zm, float px, float py, float* wx, float* wy) {
             *wy = zm.m->left - (px / 10000.0f) * (zm.m->left - zm.m->right);
             *wx = zm.m->top - (py / 10000.0f) * (zm.m->top - zm.m->bottom);
@@ -438,7 +474,7 @@ void GameUi::drawMap(w3n::GameSession& g, const Input& in) {
     }
     // units: quest givers as marks, others as dots by reaction
     for (auto& [guid, o] : g.objects.all()) {
-        if (!o.hasPos || o.self || !o.isUnitLike()) continue;
+        if (!o.hasPos || o.self || !o.isUnitLike() || g.hiddenUnit(o)) continue;
         float p[3];
         o.positionAt(in.nowMs, p);
         int sx, sy;
@@ -830,6 +866,7 @@ void GameUi::drawItems(w3n::GameSession& g, const Input& in) {
         btn(x, by, 44, 22, tr("Read", "Читать"), Act::ReadItem, 0, Style::Primary, Font::Small); x += 46;
     }
     if (sel && info && info->equippable()) { btn(x, by, 46, 22, tr("Equip", "Надеть"), Act::Equip, 0, Style::Normal, Font::Small); x += 48; }
+    if (sel && hasSockets(g, *sel)) { btn(x, by, 44, 22, tr("Gems", "Камни"), Act::GemOpen, 0, Style::Normal, Font::Small); x += 46; }
     if (canMove) { btn(x, by, 40, 22, tr("Move", "Пер."), Act::MoveItem, 0, Style::Normal, Font::Small); x += 42; }
     if (sel) btn(x, by, 36, 22, tr("Del", "Удал."), Act::Destroy, 0, Style::Danger, Font::Small);
     if (pages > 1) pager(by, page_, pages);
@@ -842,9 +879,16 @@ void GameUi::drawItems(w3n::GameSession& g, const Input& in) {
 
 // ------------------------------------------------------------------ Equipment: the paper doll
 void GameUi::drawPaperDoll(w3n::GameSession& g, const Input& in) {
-    (void)in;
+    if (setsView_ && g.wotlk()) { drawEquipSets(g, in); return; }
     btn(2, kTop + 2, 72, 18, tr("Bags", "Сумки"), Act::SubView, 0, Style::Toggle, Font::Small);
     btn(76, kTop + 2, 84, 18, tr("Equipment", "Экипировка"), Act::SubView, 1, Style::ToggleOn, Font::Small);
+    if (g.wotlk()) {   // saved sets; helm and cloak shown on the character or not
+        btn(163, kTop + 2, 50, 18, tr("Sets", "Наборы"), Act::EquipSets, 1, Style::Toggle, Font::Small);
+        const w3n::WorldObject* me = g.selfObject();
+        const uint32_t flags = me ? me->field(w3n::UF::PLAYER_FLAGS) : 0;
+        btn(216, kTop + 2, 48, 18, tr("Helm", "Шлем"), Act::ShowHelm, flags & 0x400 ? 1 : 0, flags & 0x400 ? Style::Toggle : Style::ToggleOn, Font::Small);
+        btn(266, kTop + 2, 52, 18, tr("Cloak", "Плащ"), Act::ShowCloak, flags & 0x800 ? 1 : 0, flags & 0x800 ? Style::Toggle : Style::ToggleOn, Font::Small);
+    }
     std::vector<w3n::InvItem> items = listed(g);   // equipped + the bag slots
     if (selected_ >= (int)items.size()) selected_ = std::max(0, (int)items.size() - 1);
     auto cellAt = [&](int slot, int x, int y, int size) {
@@ -901,8 +945,11 @@ void GameUi::drawPaperDoll(w3n::GameSession& g, const Input& in) {
     if (sel) {
         const w3n::ItemInfo* info = g.itemInfoIfKnown(sel->entry);
         list_.textFit(cx0, by - 2, g.itemName(sel->entry), cw, qualityColor(info ? info->quality : 1));
-        btn(cx0, by + 12, cw / 2 - 2, 20, tr("Remove", "Снять"), Act::Unequip, 0, Style::Normal, Font::Small);
-        btn(cx0 + cw / 2 + 2, by + 12, cw / 2 - 2, 20, tr("Info", "Инфо"), Act::ItemInfo, 0, Style::Normal, Font::Small);
+        const bool gems = hasSockets(g, *sel);
+        const int bw = cw / (gems ? 3 : 2);
+        btn(cx0, by + 12, bw - 2, 20, tr("Remove", "Снять"), Act::Unequip, 0, Style::Normal, Font::Small);
+        btn(cx0 + bw + 1, by + 12, bw - 2, 20, tr("Info", "Инфо"), Act::ItemInfo, 0, Style::Normal, Font::Small);
+        if (gems) btn(cx0 + 2 * bw + 2, by + 12, bw - 2, 20, tr("Gems", "Камни"), Act::GemOpen, 0, Style::Primary, Font::Small);
     }
 }
 
@@ -956,8 +1003,13 @@ void GameUi::drawTalents(w3n::GameSession& g, const Input& in) {
     (void)in;
     spellTabs(1);
     char b[64];
+    if (g.wotlk() && g.talentSpecs > 1) {   // dual specialization: a 5 s cast
+        snprintf(b, sizeof b, "%s %d/2 ▶", tr("Spec", "Набор"), g.activeSpec + 1);
+        btn(228, kTop + 2, 90, 18, b, Act::SpecSwitch, 0, Style::Normal, Font::Small);
+    }
     snprintf(b, sizeof b, "%s %u", tr("points:", "очки:"), (unsigned)g.talentPoints());
     list_.textRight(kTouchW - 6, kTop + 25, b, g.talentPoints() ? kGreen : kGrey);   // (7.03: beside the trees, not under the tabs)
+    if (g.wotlk()) btn(196, kTop + 22, 54, 18, tr("Glyphs", "Символы"), Act::SubView, 4, Style::Toggle, Font::Small);
     std::vector<const w3n::TalentTree*> trees = g.talents.treesFor(g.classId());
     if (trees.empty()) {
         window(10, kTop + 30, kTouchW - 20, 70);
@@ -978,7 +1030,7 @@ void GameUi::drawTalents(w3n::GameSession& g, const Input& in) {
     uint32_t spent = 0;
     for (const w3n::Talent* t : ts) spent += (uint32_t)g.talentRank(*t);
     // tiers 0-3 or 4-6 (page_), 4 columns of 30 px
-    const int tiersPer = 4, cell = 28, step = 31, gx = 4, gy = kTop + 44;
+    const int tiersPer = 4, cell = 25, step = 31, rowStep = 27, gx = 4, gy = kTop + 44;   // four rows end above the Tiers buttons
     int maxRow = 0;
     for (const w3n::Talent* t : ts) maxRow = std::max<int>(maxRow, (int)t->row);
     const int pages = maxRow / tiersPer + 1;
@@ -986,7 +1038,7 @@ void GameUi::drawTalents(w3n::GameSession& g, const Input& in) {
     const w3n::Talent* sel = nullptr;
     for (const w3n::Talent* t : ts) {
         if ((int)t->row / tiersPer != page_ || t->col > 3) continue;
-        const int x = gx + (int)t->col * step, y = gy + ((int)t->row % tiersPer) * step;
+        const int x = gx + (int)t->col * step, y = gy + ((int)t->row % tiersPer) * rowStep;
         const int rank = g.talentRank(*t), maxr = t->maxRank();
         bool open = spent >= t->row * 5;
         if (t->reqTalent)
@@ -1393,9 +1445,12 @@ void GameUi::drawQuestLog(w3n::GameSession& g, const Input& in) {
     if (logView_ == 1 && (logSel_ < 0 || logSel_ >= (int)log.size())) logView_ = 0;
     const int by = kTabY - 24;
     char b[96];
+    if (logView_ == 3 && g.wotlk()) { drawAchievements(g, in); return; }
+    if (logView_ == 4 && g.wotlk()) { drawTitles(g); return; }
     if (logView_ == 2) {   // reputation
         btn(2, kTop + 2, 72, 18, tr("Quests", "Задания"), Act::LogBack, 0, Style::Toggle, Font::Small);
         btn(76, kTop + 2, 92, 18, tr("Reputation", "Репутация"), Act::LogReputation, 0, Style::ToggleOn, Font::Small);
+        if (g.wotlk()) btn(170, kTop + 2, 96, 18, tr("Achievements", "Достижения"), Act::LogAchievements, 0, Style::Toggle, Font::Small);
         std::vector<w3n::GameSession::RepLine> reps = g.reputations();
         if (!g.factions.loaded()) list_.text(8, kTop + 28, tr("No factions.txt on the SD card.", "Нет factions.txt на SD-карте."), kGrey);
         else if (reps.empty()) list_.text(8, kTop + 28, tr("No reputations yet.", "Репутации пока нет."), kGrey);
@@ -1498,7 +1553,8 @@ void GameUi::drawQuestLog(w3n::GameSession& g, const Input& in) {
     }
     btn(2, kTop + 2, 72, 18, tr("Quests", "Задания"), Act::LogBack, 0, Style::ToggleOn, Font::Small);
     btn(76, kTop + 2, 92, 18, tr("Reputation", "Репутация"), Act::LogReputation, 0, Style::Toggle, Font::Small);
-    snprintf(b, sizeof b, "%d/%d", (int)log.size(), w3n::kQuestLogSize);
+    if (g.wotlk()) btn(170, kTop + 2, 96, 18, tr("Achievements", "Достижения"), Act::LogAchievements, 0, Style::Toggle, Font::Small);
+    snprintf(b, sizeof b, "%d/%d", (int)log.size(), g.questLogCapacity());
     list_.textRight(kTouchW - 6, kTop + 5, b, kGrey);
     if (log.empty()) list_.text(8, kTop + 30, tr("Your quest log is empty.", "Журнал заданий пуст."), kGrey, true, Font::Normal);
     const int per = 6;
@@ -1525,8 +1581,10 @@ void GameUi::drawQuestLog(w3n::GameSession& g, const Input& in) {
 // ------------------------------------------------------------------ Social: group, guild, friends, ignore
 void GameUi::drawSocial(w3n::GameSession& g, const Input& in) {
     const char* names[4] = {tr("Group", "Группа"), tr("Guild", "Гильдия"), tr("Friends", "Друзья"), tr("Ignore", "Игнор")};
-    for (int i = 0; i < 4; ++i)
-        btn(2 + i * 79, kTop + 2, 77, 18, names[i], Act::SubView, i, subSocial_ == i ? Style::ToggleOn : Style::Toggle, Font::Small);
+    const int tabs = g.wotlk() ? 6 : 4, tw = 316 / tabs;
+    for (int i = 0; i < tabs; ++i)
+        btn(2 + i * tw, kTop + 2, tw - 2, 18, i < 4 ? names[i] : i == 4 ? tr("Dungeon", "Поиск") : "PvP", Act::SubView, i,
+            subSocial_ == i ? Style::ToggleOn : Style::Toggle, Font::Small);
     const int top = kTop + 24, rowH = 24, per = 5, by = kTabY - 24;
     auto row = [&](int k, bool sel) {
         const int y = top + k * rowH;
@@ -1535,6 +1593,9 @@ void GameUi::drawSocial(w3n::GameSession& g, const Input& in) {
         return y;
     };
     char b[96];
+    if (subSocial_ == 4 && g.wotlk()) { drawDungeons(g, in); return; }
+    if (subSocial_ == 5 && g.wotlk()) { drawPvp(g, in); return; }
+    if (subSocial_ == 0 && g.wotlk() && !g.offline()) { drawGroup(g, in); return; }
     if (subSocial_ == 0) {   // the group
         if (!g.party.inGroup) list_.text(8, top + 4, tr("You are not in a group.", "Вы не в группе."), kGrey, true, Font::Normal);
         for (size_t i = 0; i < g.party.members.size() && (int)i < per; ++i) {
@@ -1575,6 +1636,7 @@ void GameUi::drawSocial(w3n::GameSession& g, const Input& in) {
         }
         return;
     }
+    if (subSocial_ == 1 && guildManage_ && g.guildId()) { drawGuildManage(g, in); return; }
     if (subSocial_ == 1) {   // the guild
         if (!g.guildId()) {
             list_.text(8, top + 4, tr("You are not in a guild.", "Вы не в гильдии."), kGrey, true, Font::Normal);
@@ -1602,11 +1664,16 @@ void GameUi::drawSocial(w3n::GameSession& g, const Input& in) {
             region(2, y, kTouchW - 4, 22, Act::SocialPick, i);
         }
         int x = 2;
-        if (socialSel_ >= 0 && socialSel_ < (int)g.guild.members.size() && g.guild.members[socialSel_].online) {
-            btn(x, by, 56, 22, tr("Whisper", "Шёпот"), Act::Whisper, socialSel_, Style::Normal, Font::Small); x += 58;
+        const bool have = socialSel_ >= 0 && socialSel_ < (int)g.guild.members.size();
+        if (have && g.guild.members[socialSel_].online) {
+            btn(x, by, 52, 22, tr("Whisper", "Шёпот"), Act::Whisper, socialSel_, Style::Normal, Font::Small); x += 54;
         }
-        btn(x, by, 70, 22, tr("Invite", "Пригл."), Act::GroupInvite, 0, Style::Normal, Font::Small); x += 72;
-        btn(x, by, 60, 22, tr("Leave", "Выйти"), Act::GroupLeave, 0, Style::Danger, Font::Small);
+        btn(x, by, 50, 22, tr("Invite", "Пригл."), Act::GroupInvite, 0, Style::Normal, Font::Small); x += 52;
+        btn(x, by, 46, 22, tr("Leave", "Выйти"), Act::GroupLeave, 0, Style::Danger, Font::Small); x += 48;
+        if (g.wotlk()) {
+            if (have) btn(x, by, 60, 22, tr("Manage", "Управл."), Act::GuildManage, 1, Style::Normal, Font::Small);
+            else btn(x, by, 60, 22, "MOTD", Act::GuildMotd, 0, Style::Normal, Font::Small);
+        }
         pager(by, page_, pages);
         return;
     }
@@ -1799,23 +1866,25 @@ void GameUi::drawSettings(const Input& in) {
     // (7.27) has its own tabs: Debug / Quit stay on the Controls page and in START
     if (subSettings_ != 0) return;
     const int by = kTabY - 24;
-    btn(2, by, 156, 22, tr("Debug page", "Отладка"), Act::MenuItem, 8, Style::Normal, Font::Small);
-    btn(162, by, 154, 22, tr("Quit", "Выход"), Act::MenuItem, 9, Style::Danger, Font::Small);
+    btn(2, by, 102, 22, tr("Debug page", "Отладка"), Act::MenuItem, 8, Style::Normal, Font::Small);
+    btn(108, by, 104, 22, tr("Log out", "Выйти из мира"), Act::MenuItem, 13, Style::Normal, Font::Small);   // to the character list
+    btn(216, by, 100, 22, tr("Quit", "Выход"), Act::MenuItem, 9, Style::Danger, Font::Small);
 }
 
 // ------------------------------------------------------------------ START menu, the target's menu, buffs
 void GameUi::drawMenu(w3n::GameSession& g) {
     window(4, kTop + 2, kTouchW - 8, kContentH - 4, true);
-    const char* items[12] = {tr("Chat", "Чат"), tr("Bags", "Сумки"), tr("Equipment", "Экипировка"), tr("Spells", "Книга"),
+    const char* items[14] = {tr("Chat", "Чат"), tr("Bags", "Сумки"), tr("Equipment", "Экипировка"), tr("Spells", "Книга"),
                              tr("Quests", "Задания"), tr("Buffs", "Эффекты"), tr("Settings", "Настройки"), tr("Free camera", "Своб. камера"),
-                             tr("Debug page", "Отладка"), tr("Quit", "Выход"), tr("Pet", "Питомец"), tr("Characters", "Персонажи")};
+                             tr("Debug page", "Отладка"), tr("Quit", "Выход"), tr("Pet", "Питомец"), tr("Log out", "Выйти из мира"), tr("Roleplay", "Ролевая игра"), tr("Calendar", "Календарь")};
     // the action of each button: 10 is the pet (menu action 12), 11 the character list (menu action 13)
-    static const int kAction[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13};
-    static const int kOrder[11] = {0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 9};   // the free camera is gone (stage 5.31); Quit last
+    static const int kAction[14] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15};
+    static const int kOrder[13] = {0, 1, 2, 3, 4, 5, 6, 8, 10, 13, 12, 11, 9};   // the free camera is gone (stage 5.31); Quit last
     int k = 0;
     for (int i : kOrder) {
         if (i == 10 && !g.petGuid()) continue;   // UI stage 13: only with a pet
-        btn(14 + (k % 2) * 148, kTop + 8 + (k / 2) * 27, 142, 24, items[i], Act::MenuItem, kAction[i], i == 9 ? Style::Danger : Style::Normal);
+        if ((i == 12 || i == 13) && !g.wotlk()) continue;
+        btn(14 + (k % 2) * 148, kTop + 6 + (k / 2) * 23, 142, 21, items[i], Act::MenuItem, kAction[i], i == 9 ? Style::Danger : Style::Normal);
         ++k;
     }
     btn(kTouchW - 80, kTabY - 28, 70, 22, tr("Close", "Закрыть"), Act::ClosePanel, 0, Style::Normal, Font::Small);
@@ -1824,6 +1893,7 @@ void GameUi::drawMenu(w3n::GameSession& g) {
 void GameUi::drawContext(w3n::GameSession& g) {
     // the original's unit menu (UnitPopup): for a player Whisper, Inspect, Invite, Trade, Follow, Duel, Add friend, Ignore ...
     window(4, kTop + 2, kTouchW - 8, kContentH - 4, true);
+    if (markPick_) { drawMarkPicker(g); return; }
     const w3n::WorldObject* t = g.objects.find(g.target());
     std::vector<int> items;
     if (t) {
@@ -1842,29 +1912,33 @@ void GameUi::drawContext(w3n::GameSession& g) {
             items.push_back(10);                                                       // add friend
             if (g.guildId()) items.push_back(11);                                      // guild invite
             items.push_back(15);                                                       // ignore
+            if (g.wotlk() && g.rp.enabled) items.push_back(17);                        // roleplay profile
         } else if (t->self) {
             items.push_back(12);                                                       // our own gear and honour
         } else if (t->isUnitLike()) {
             items.push_back(g.following == t->guid ? 16 : 13);
         }
-        if (member && g.isLeader()) { items.push_back(6); items.push_back(7); }        // uninvite, promote
+        if (member && g.isLeader() && !g.lfg.groupDungeon) items.push_back(6);          // uninvite
+        if (member && g.isLeader()) items.push_back(7);                                // promote
+        if (g.wotlk() && g.party.inGroup && t->isUnitLike() && (!g.party.raid || g.canLead())) items.push_back(18);   // mark
         items.push_back(4);
     } else {
         list_.textCentered(kTouchW / 2, kTop + 20, tr("No target", "Нет цели"), kGrey, true, Font::Normal);
         if (g.following) items.push_back(16);
     }
     if (g.party.inGroup) items.push_back(8);
-    const char* names[17] = {tr("Attack", "Атаковать"), tr("Interact", "Действие"), tr("Assist", "Помочь"), tr("Whisper", "Шёпот"),
+    const char* names[19] = {tr("Attack", "Атаковать"), tr("Interact", "Действие"), tr("Assist", "Помочь"), tr("Whisper", "Шёпот"),
                              tr("Clear target", "Сбросить цель"), tr("Invite", "В группу"), tr("Uninvite", "Исключить"),
                              tr("Make leader", "Сделать лидером"), tr("Leave party", "Покинуть группу"), tr("Trade", "Обмен"),
                              tr("Add friend", "В друзья"), tr("Guild invite", "В гильдию"), tr("Inspect", "Осмотреть"),
                              tr("Follow", "Следовать"), tr("Duel", "Дуэль"), tr("Ignore", "Игнорировать"),
-                             tr("Stop following", "Не следовать")};
+                             tr("Stop following", "Не следовать"), tr("RP profile", "Профиль"), tr("Mark", "Метка")};
     // three columns of buttons (up to 18)
-    const int cols = 3, bw = (kTouchW - 20 - (cols - 1) * 4) / cols, bh = 24, y0 = kTop + (t ? 8 : 40);
-    for (size_t k = 0; k < items.size() && k < 18; ++k) {
+    const int cols = 3, bw = (kTouchW - 20 - (cols - 1) * 4) / cols, bh = items.size() > 15 ? 20 : 24, y0 = kTop + (t ? 6 : 40);
+    for (size_t k = 0; k < items.size() && k < 19; ++k) {
         const int i = items[k];
-        btn(10 + (int)(k % cols) * (bw + 4), y0 + (int)(k / cols) * (bh + 4), bw, bh, names[i], Act::ContextItem, i,
+        if (i == 18) { btn(10 + (int)(k % cols) * (bw + 4), y0 + (int)(k / cols) * (bh + (bh < 24 ? 3 : 4)), bw, bh, names[i], Act::MarkMenu, 1, Style::Normal, Font::Small); continue; }
+        btn(10 + (int)(k % cols) * (bw + 4), y0 + (int)(k / cols) * (bh + (bh < 24 ? 3 : 4)), bw, bh, names[i], Act::ContextItem, i,
             i == 8 || i == 6 || i == 15 ? Style::Danger : i == 0 || i == 14 ? Style::Primary : Style::Normal, Font::Small);
     }
     btn(kTouchW - 80, kTabY - 28, 70, 22, tr("Close", "Закрыть"), Act::ClosePanel, 0, Style::Normal, Font::Small);
@@ -1880,6 +1954,8 @@ void GameUi::drawInspect(w3n::GameSession& g) {
         btn(kTouchW - 80, kTabY - 28, 70, 22, tr("Close", "Закрыть"), Act::ClosePanel, 0, Style::Normal, Font::Small);
         return;
     }
+    if (inspectAch_ && g.wotlk()) { drawInspectAchievements(g); return; }
+    if (g.wotlk() && !o->self) btn(kTouchW - 184, kTabY - 28, 100, 22, tr("Achievements", "Достижения"), Act::InspectAch, 1, Style::Normal, Font::Small);
     auto cellAt = [&](int slot, int x, int y, int size) {
         const uint32_t entry = g.visibleItem(*o, slot);
         if (entry) {
@@ -1908,12 +1984,10 @@ void GameUi::drawInspect(w3n::GameSession& g) {
     const std::string nm = o->self ? std::string() : (o->name.empty() ? g.objects.nameOf(o->guid) : o->name);
     list_.textCentered(mid, y0, HudList::fit(nm.empty() ? std::string(tr("You", "Вы")) : nm, cw, Font::Normal), kGold, true, Font::Normal);
     const uint32_t b0 = o->field(w3n::UF::UNIT_BYTES_0), race = b0 & 0xFF, cls = (b0 >> 8) & 0xFF;
-    static const char* kRaceEn[11] = {"", "Human", "Orc", "Dwarf", "Night Elf", "Undead", "Tauren", "Gnome", "Troll", "Goblin", "High Elf"};
-    static const char* kRaceRu[11] = {"", "Человек", "Орк", "Дворф", "Ночной эльф", "Нежить", "Таурен", "Гном", "Тролль", "Гоблин", "Высший эльф"};
     char b[80];
     snprintf(b, sizeof b, "%s %u", tr("Level", "Уровень"), (unsigned)o->level());
     list_.textCentered(mid, y0 + 16, b, kText);
-    snprintf(b, sizeof b, "%s %s", race < 11 ? tr(kRaceEn[race], kRaceRu[race]) : "", className(cls));
+    snprintf(b, sizeof b, "%s %s", glue::race((uint8_t)race) ? tr(glue::raceName((uint8_t)race, 0), glue::raceName((uint8_t)race, 1)) : "", className(cls));
     list_.textCentered(mid, y0 + 28, HudList::fit(b, cw), classColor(cls));
     // honour (MSG_INSPECT_HONOR_STATS)
     const w3n::GameSession::HonorView& h = g.honor;
@@ -1934,7 +2008,7 @@ void GameUi::drawInspect(w3n::GameSession& g) {
         if (h.todayKills) { snprintf(b, sizeof b, "%s: %u", tr("Today", "Сегодня"), (unsigned)h.todayKills); list_.textCentered(mid, y, b, kGrey); }
     }
     for (int k = 0; k < 3; ++k) cellAt(15 + k, cx0 + (cw - 3 * step) / 2 + k * step + 2, y0 + 3 * step, cs);
-    list_.text(10, kTabY - 22, tr("tap an item for its tooltip", "нажмите на предмет - описание"), kGrey);
+    if (!g.wotlk() || o->self) list_.text(10, kTabY - 22, tr("tap an item for its tooltip", "нажмите на предмет - описание"), kGrey);
     btn(kTouchW - 80, kTabY - 28, 70, 22, tr("Close", "Закрыть"), Act::ClosePanel, 0, Style::Normal, Font::Small);
 }
 

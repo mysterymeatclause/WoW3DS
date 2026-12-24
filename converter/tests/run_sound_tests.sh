@@ -36,8 +36,8 @@ N="$W/net"
 L=${LOGS:-/tmp/w3d_stage5}
 g++ -std=c++20 -O1 -g -fsanitize=address,undefined -Wall -I"$W/proto3ds/source" -I"$W/common" -I"$N" \
     "$W/proto3ds/tests/sound_world_test.cpp" "$W/proto3ds/source/sound_world.cpp" "$W/proto3ds/source/audio_core.cpp" \
-    "$N/game.cpp" "$N/game_social.cpp" "$N/game_spells.cpp" "$N/game_items.cpp" "$N/game_life.cpp" "$N/factions.cpp" \
+    "$N/game.cpp" "$N/game_social.cpp" "$N/game_spells.cpp" "$N/game_wotlk.cpp" "$N/game_items.cpp" "$N/game_life.cpp" "$N/factions.cpp" \
     "$N/game_factions.cpp" "$N/game_vendor.cpp" "$N/game_quests.cpp" "$N/game_group.cpp" "$N/game_pet.cpp" "$N/game_friends.cpp" \
-    "$N/game_services.cpp" "$N/game_mail.cpp" "$N/game_auction.cpp" "$N/game_trade.cpp" "$N/game_water.cpp" "$N/tables.cpp" "$N/result_text.cpp" \
+    "$N/game_services.cpp" "$N/game_mail.cpp" "$N/game_auction.cpp" "$N/game_trade.cpp" "$N/game_water.cpp" "$N/game_vehicle.cpp" "$N/tables.cpp" "$N/result_text.cpp" \
     "$N/objects.cpp" "$N/transport.cpp" "$N/movement.cpp" "$N/client.cpp" "$N/crypto.cpp" "$N/socket.cpp" "$N/inflate.cpp" -o "$OUT/sound_world_test"
 "$OUT/sound_world_test" "$L/fight.w3dl" "$L/life.w3dl" "$L/trade.w3dl" "$L/party.w3dl"

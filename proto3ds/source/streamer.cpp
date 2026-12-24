@@ -53,7 +53,7 @@ bool readPackIndex(const char* p, std::vector<W3dEntry>& out, W3dPackInfo* info,
     bool ok = fread(&h, 1, sizeof h, f) == sizeof h && h.magic == W3DP_MAGIC;
     if (!ok) snprintf(err, errLen, "%s: not a W3DP pack", p);
     else if (h.version != W3DP_VERSION) {
-        snprintf(err, errLen, "pack version %lu, need %u: re-run the converter", (unsigned long)h.version, W3DP_VERSION);
+        snprintf(err, errLen, "[build 10] %s: pack version %lu, need %u", p, (unsigned long)h.version, W3DP_VERSION);
         ok = false;
     }
     if (ok) {
@@ -87,6 +87,23 @@ bool PackIndex::open(const char* p, char* err, size_t errLen) {
     struct Tagged { W3dEntry e; uint8_t file; };
     std::vector<Tagged> all;
     all.reserve(own.size());
+    // characters.w3dp beside the pack (update-characters.bat: newer player race models). It goes in first, so its entries are
+    // the ones kept below. Absent, or from another pack version: nothing changes.
+    {
+        char cp[128];
+        const char* slash = strrchr(p, '/');
+        const int dirLen = slash ? (int)(slash + 1 - p) : 0;
+        std::vector<W3dEntry> extra;
+        W3dPackInfo pi;
+        char ignored[160];
+        if (snprintf(cp, sizeof cp, "%.*scharacters.w3dp", dirLen, p) < (int)sizeof cp &&
+            readPackIndex(cp, extra, &pi, ignored, sizeof ignored)) {
+            const uint8_t fi = (uint8_t)fileCount;
+            snprintf(files[fileCount++], sizeof files[0], "%s", cp);
+            for (const W3dEntry& e : extra)
+                if (e.type != W3D_ENTRY_PACKINFO) all.push_back({e, fi});
+        }
+    }
     for (const W3dEntry& e : own) all.push_back({e, 0});
     if (info.kind == W3D_PACK_MAP) {   // its assets: the pool next to it, every part of the same conversion
         buildId = info.buildId;
@@ -659,7 +676,7 @@ struct PlayerBuild {
     W3dLook look;
     CharInfo* chr = nullptr;
     bool resolved = false;
-    CharImg* layers[7] = {};
+    CharImg* layers[9] = {};
     uint16_t scalp = 1, f100 = 101, f200 = 201, f300 = 301;   // geoset choices (applied once the model is in)
     // worn armour (stage 5.19): the ITEM entries of the body slots, then their texture layers and geosets
     ItemDisplay* items[W3D_BODY_EQ] = {};
@@ -720,7 +737,7 @@ ItemDisplay* acquireItem(uint32_t id) {
     memset(&d->d, 0, sizeof d->d);
     g_items[id] = d;
     // (a copy of the entry would lose its file: the pool parts are other files than the map pack)
-    submit(JobKind::Item, e, (uint8_t*)&d->d, d, sizeof(W3dItemDisplay));   // later versions may append fields
+    submit(JobKind::Item, e, (uint8_t*)&d->d, d, std::min<uint32_t>(e->size, sizeof(W3dItemDisplay)));   // later versions may append fields
     return d;
 }
 
@@ -750,11 +767,11 @@ void failPlayer(CreatureDisplay* d) {
 // Body texture of one player: composite the layers, upload as a 128x128 RGB565 texture.
 GpuTex* compositeBody(const PlayerBuild* b) {
     const int A = W3D_CHAR_ATLAS;
-    const uint8_t* L[7 + W3D_MAX_EQ_LAYERS];
+    const uint8_t* L[9 + W3D_MAX_EQ_LAYERS];
     int n = 0;
-    for (int k = 0; k < 7; ++k) L[n++] = (b->layers[k] && b->layers[k]->ok) ? b->layers[k]->data : nullptr;
+    for (int k = 0; k < 9; ++k) L[n++] = (b->layers[k] && b->layers[k]->ok) ? b->layers[k]->data : nullptr;
     for (const CharImg* c : b->eqLayers)
-        if (c && c->ok && n < 7 + W3D_MAX_EQ_LAYERS) L[n++] = c->data;
+        if (c && c->ok && n < 9 + W3D_MAX_EQ_LAYERS) L[n++] = c->data;
     uint16_t* staging = (uint16_t*)linearAlloc(A * A * 2);
     if (!staging) { noteOom(g_stats.oomStaging, A * A * 2); return &g_white; }
     w3d_char_composite(L, n, g_charRgb, staging);
@@ -810,7 +827,7 @@ void pumpPlayers() {
             d->model = acquireCreatureModel(h->modelId);
             if (!d->model) { failPlayer(d); continue; }
             if (r.hairTex) { d->d.tex[4] = r.hairTex; d->tex[4] = acquireTex(r.hairTex); }
-            for (int k = 0; k < 7; ++k)
+            for (int k = 0; k < 9; ++k)
                 if (r.layers[k]) b->layers[k] = acquireCharImg(r.layers[k]);
             // geosets need the model's submesh list: chosen once it is resident
             b->scalp = r.scalp; b->f100 = r.f100; b->f200 = r.f200; b->f300 = r.f300;
@@ -2356,7 +2373,7 @@ const ObjWmo* streamerObjWmo(uint32_t displayId, const float at[3], uint32_t now
     }
     const float* c = (const float*)(p + h->partCount);
     o->coll.assign(c, c + (size_t)h->collTriCount * 9);
-    objcoll::build(o->coll.data(), h->collTriCount, o->collBlob);
+    objcoll::build(o->coll.data(), h->collTriCount, o->collBlob, h->partCount == 0);
     o->lastUseMs = nowMs;
     g_objWmo[displayId] = o;
     return o;

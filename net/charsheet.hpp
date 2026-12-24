@@ -1,5 +1,5 @@
 // charsheet.hpp — what the character window (the top screen of the Equipment tab, UI stage 14) shows: the stats of the
-// player object (1.12.1 update fields, vMaNGOS UpdateFields_1_12_1.h) and the average item level of what is worn.
+// player object (1.12.1 or 3.3.5a update fields) and the average item level of what is worn.
 // Header-only on purpose: the PC tests that link a fixed list of net sources keep building.
 #pragma once
 #include <math.h>
@@ -13,19 +13,24 @@
 
 namespace w3n {
 
-namespace SF {   // update fields not in objects.hpp's UF (OBJECT_END 6 + the header's offsets)
-enum : uint16_t {
-    MINDAMAGE = 134, MAXDAMAGE = 135,
-    STAT0 = 150,                  // strength, agility, stamina, intellect, spirit: the total with auras and gear
-    RESISTANCE0 = 155,            // armor, then holy, fire, nature, frost, shadow, arcane
-    ATTACK_POWER = 165, ATTACK_POWER_MODS = 166,                // TWO_SHORT: + / -
-    RANGED_ATTACK_POWER = 168, RANGED_ATTACK_POWER_MODS = 169,
-    MINRANGEDDAMAGE = 171, MAXRANGEDDAMAGE = 172,
-    BLOCK = 1106, DODGE = 1107, PARRY = 1108, CRIT = 1109, RANGED_CRIT = 1110,   // floats (percent)
-    POSSTAT0 = 1177, NEGSTAT0 = 1182,                           // what gear / auras added to / took from each stat
-    MOD_DAMAGE_DONE_POS = 1201,                                 // 7 schools: physical, holy, fire, nature, frost, shadow, arcane
+// Where each number sits in the player's update fields: 1.12.1 (vMaNGOS) and 3.3.5a (12340, AzerothCore UpdateFields.h)
+// differ completely. Read with the 1.12 numbers, a 3.3.5a character showed 0 strength and its hair colour as intellect.
+struct SheetFields {
+    uint16_t minDamage, maxDamage;
+    uint16_t stat0;        // strength, agility, stamina, intellect, spirit: the total with auras and gear
+    uint16_t resistance0;  // armor, then holy, fire, nature, frost, shadow, arcane
+    uint16_t attackPower, attackPowerMods;                // TWO_SHORT: + / -
+    uint16_t rangedAttackPower, rangedAttackPowerMods;
+    uint16_t minRangedDamage, maxRangedDamage;
+    uint16_t block, dodge, parry, crit, rangedCrit;       // floats (percent)
+    uint16_t posStat0, negStat0;                          // what gear / auras added to / took from each stat
+    uint16_t modDamageDonePos;                            // 7 schools: physical, holy, fire, nature, frost, shadow, arcane
 };
-}  // namespace SF
+inline const SheetFields& sheetFields(bool wotlk) {
+    static const SheetFields classic = {134, 135, 150, 155, 165, 166, 168, 169, 171, 172, 1106, 1107, 1108, 1109, 1110, 1177, 1182, 1201};
+    static const SheetFields lich = {70, 71, 84, 99, 123, 124, 126, 127, 129, 130, 1024, 1025, 1026, 1029, 1030, 89, 94, 1171};
+    return wotlk ? lich : classic;
+}
 
 struct CharSheet {
     int level = 0;
@@ -47,7 +52,11 @@ struct CharSheet {
     bool valid = false;
 };
 
-inline int charsheetTwoShortSum(uint32_t v) { return (int)(int16_t)(v & 0xFFFF) - (int)(int16_t)(v >> 16); }
+// 1.12 sends what is taken off as a positive high half, 3.3.5a as a negative one.
+inline int charsheetTwoShortSum(uint32_t v, bool wotlk) {
+    const int up = (int16_t)(v & 0xFFFF), down = (int16_t)(v >> 16);
+    return wotlk ? up + down : up - down;
+}
 
 // The gameplay HUD's durability readout needs only this one number every frame; the rest of buildCharSheet (stats,
 // resistances, the worn item levels) is for the character sheet only and costs more to build.
@@ -84,25 +93,31 @@ inline CharSheet buildCharSheet(const GameSession& g) {
     if (!me) return c;
     c.valid = true;
     c.level = (int)me->level();
-    auto F = [&](uint16_t f) { return (int)me->field(f); };
+    const bool wotlk = g.wotlk();
+    const SheetFields& sf = sheetFields(wotlk);
+    auto F = [&](int f) { return (int)me->field((uint16_t)f); };
     for (int i = 0; i < 5; ++i) {
-        c.stat[i] = F(SF::STAT0 + i);
-        c.statBonus[i] = F(SF::POSSTAT0 + i) + F(SF::NEGSTAT0 + i);   // (the negative part is already negative)
+        c.stat[i] = F(sf.stat0 + i);
+        c.statBonus[i] = F(sf.posStat0 + i) + F(sf.negStat0 + i);   // (the negative part is already negative)
     }
-    c.armor = F(SF::RESISTANCE0);
-    for (int i = 0; i < 6; ++i) c.resist[i] = F(SF::RESISTANCE0 + 1 + i);
-    c.dmgMin = (int)lroundf(me->fieldF(SF::MINDAMAGE));
-    c.dmgMax = (int)lroundf(me->fieldF(SF::MAXDAMAGE));
-    c.attackPower = F(SF::ATTACK_POWER) + charsheetTwoShortSum(me->field(SF::ATTACK_POWER_MODS));
-    c.rangedAttackPower = F(SF::RANGED_ATTACK_POWER) + charsheetTwoShortSum(me->field(SF::RANGED_ATTACK_POWER_MODS));
-    c.rangedMin = (int)lroundf(me->fieldF(SF::MINRANGEDDAMAGE));
-    c.rangedMax = (int)lroundf(me->fieldF(SF::MAXRANGEDDAMAGE));
-    c.crit = me->fieldF(SF::CRIT);
-    c.rangedCrit = me->fieldF(SF::RANGED_CRIT);
-    c.dodge = me->fieldF(SF::DODGE);
-    c.parry = me->fieldF(SF::PARRY);
-    c.block = me->fieldF(SF::BLOCK);
-    for (int s = 1; s < 7; ++s) c.spellPower = std::max(c.spellPower, F(SF::MOD_DAMAGE_DONE_POS + s));
+    c.armor = F(sf.resistance0);
+    for (int i = 0; i < 6; ++i) c.resist[i] = F(sf.resistance0 + 1 + i);
+    c.dmgMin = (int)lroundf(me->fieldF(sf.minDamage));
+    c.dmgMax = (int)lroundf(me->fieldF(sf.maxDamage));
+    c.attackPower = F(sf.attackPower) + charsheetTwoShortSum(me->field(sf.attackPowerMods), wotlk);
+    c.rangedAttackPower = F(sf.rangedAttackPower) + charsheetTwoShortSum(me->field(sf.rangedAttackPowerMods), wotlk);
+    if (wotlk) {   // and a share on top (the field after the mods, 0.1 = +10%)
+        c.attackPower = (int)lroundf(c.attackPower * (1.0f + me->fieldF((uint16_t)(sf.attackPowerMods + 1))));
+        c.rangedAttackPower = (int)lroundf(c.rangedAttackPower * (1.0f + me->fieldF((uint16_t)(sf.rangedAttackPowerMods + 1))));
+    }
+    c.rangedMin = (int)lroundf(me->fieldF(sf.minRangedDamage));
+    c.rangedMax = (int)lroundf(me->fieldF(sf.maxRangedDamage));
+    c.crit = me->fieldF(sf.crit);
+    c.rangedCrit = me->fieldF(sf.rangedCrit);
+    c.dodge = me->fieldF(sf.dodge);
+    c.parry = me->fieldF(sf.parry);
+    c.block = me->fieldF(sf.block);
+    for (int s = 1; s < 7; ++s) c.spellPower = std::max(c.spellPower, F(sf.modDamageDonePos + s));
 
     // item level
     uint32_t entryAt[19] = {0};

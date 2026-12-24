@@ -55,6 +55,14 @@ const std::string* GameSession::mailText(uint32_t textId, uint32_t mailId, uint3
     return nullptr;
 }
 
+std::string GameSession::mailSubject(const MailEntry& m) const {
+    if (!m.auctionItem) return m.subject;
+    static const char* kWhat[7] = {"Outbid on ", "Auction won: ", "Auction sold: ", "Auction expired: ",
+                                   "Auction cancelled: ", "Auction cancelled: ", "Sale pending: "};
+    const ItemInfo* i = itemInfoIfKnown(m.auctionItem);
+    return std::string(m.auctionResponse < 7 ? kWhat[m.auctionResponse] : "Auction: ") + (i ? i->name : std::string("..."));
+}
+
 // ------------------------------------------------------------------ WoWVita: reading
 void GameSession::readItem(const InvItem& it, uint32_t nowMs) {
     Writer w;
@@ -228,7 +236,7 @@ bool GameSession::handleMail(uint16_t op, const Bytes& data, uint32_t nowMs) {
         case SMSG_ITEM_TEXT_QUERY_RESPONSE: {
             uint32_t id = r.u32();
             std::string text = r.cstr();
-            if (!r.bad || !text.empty()) mailTexts_[id] = text;
+            if (!r.bad || !text.empty()) mailTexts_[id] = expandText(text, objects.nameOf(self_));
             return true;
         }
         case SMSG_SEND_MAIL_RESULT: {

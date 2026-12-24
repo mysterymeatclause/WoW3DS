@@ -21,45 +21,106 @@ enum class ObjType : uint8_t { Object = 0, Item = 1, Container = 2, Unit = 3, Pl
                                DynamicObject = 6, Corpse = 7 };
 const char* objTypeName(ObjType t);
 
-// Update field indices for 1.12.1 (WoWee Data/expansions/classic/update_fields.json).
+// Update field indices. The values are 1.12.1's (WoWee Data/expansions/classic/update_fields.json) until select(true) puts in
+// 3.3.5a's (AzerothCore UpdateFields.h). A field 3.3.5a has no usable counterpart for (auras, skills, quest log, bags,
+// NPC flags, held weapons: not supported on 3.3.5a yet) becomes kNone, which reads as 0.
+// 3.3.5a keeps a game object's state and type in one field (GAMEOBJECT_BYTES_1): the parser copies them into the
+// unused indices 30 and 31.
 namespace UF {
-enum : uint16_t {
-    OBJECT_GUID = 0, OBJECT_TYPE = 2, OBJECT_ENTRY = 3, OBJECT_SCALE_X = 4,
-    UNIT_TARGET = 16, UNIT_HEALTH = 22, UNIT_POWER1 = 23, UNIT_MAXHEALTH = 28, UNIT_MAXPOWER1 = 29,
-    UNIT_LEVEL = 34, UNIT_FACTIONTEMPLATE = 35, UNIT_BYTES_0 = 36, UNIT_VIRTUAL_ITEM_SLOT_DISPLAY = 37, UNIT_VIRTUAL_ITEM_INFO = 40, UNIT_FLAGS = 46,
-    UNIT_FIELD_AURA = 47, UNIT_FIELD_AURAFLAGS = 95, UNIT_FIELD_AURALEVELS = 101, UNIT_FIELD_AURAAPPLICATIONS = 113,
-    UNIT_BOUNDINGRADIUS = 129, UNIT_COMBATREACH = 130, UNIT_DISPLAYID = 131, UNIT_NATIVEDISPLAYID = 132,
-    UNIT_FIELD_CHANNEL_OBJECT = 20,
-    UNIT_FIELD_SUMMON = 8, UNIT_FIELD_PETNUMBER = 139,   // UI stage 13: our pet's guid (2 fields), the pet's number
-    UNIT_MOUNTDISPLAYID = 133, UNIT_BYTES_1 = 138, UNIT_DYNAMIC_FLAGS = 143, UNIT_CHANNEL_SPELL = 144, UNIT_NPC_FLAGS = 147,
-    UNIT_NPC_EMOTESTATE = 148,
-    UNIT_END = 188,
-    // PLAYER_BYTES/_2 are 193/194 (vMaNGOS UpdateFields_1_12_1.h: GUILDID 191 and GUILDRANK 192 come first;
-    // WoWee's classic update_fields.json has 191/192, which reads the guild fields as the look - confirmed on
-    // the real Stone Tavern log: 193 = 0x03080601 skin 1 face 6 hair 8 colour 3, 194 = facial hair 2).
-    PLAYER_FLAGS = 190, PLAYER_BYTES = 193, PLAYER_BYTES_2 = 194,
-    PLAYER_VISIBLE_ITEM_1_0 = 260, PLAYER_VISIBLE_ITEM_STRIDE = 12,   // entry of equipment slot k: 260 + 12 k
-    PLAYER_FIELD_INV_SLOT_HEAD = 486,   // 23 equipped + 4 bags + 16 backpack slots, u64 GUID each (2 fields)
-    PLAYER_XP = 716, PLAYER_NEXT_LEVEL_XP = 717, PLAYER_REST_STATE_EXPERIENCE = 1175, PLAYER_FIELD_COINAGE = 1176,
-    PLAYER_SKILL_INFO_1_1 = 718,   // 128 slots x 3 fields: [id | step << 16] [value | max << 16] [temporary bonus | permanent bonus << 16] (int16 each)
-    PLAYER_CHARACTER_POINTS1 = 1102,
-    PLAYER_QUEST_LOG_1_1 = 198,   // 3 fields per slot: id, counters | state << 24, timer
-    PLAYER_END = 1282,
-    // items and bags
-    ITEM_FIELD_OWNER = 6, ITEM_FIELD_CONTAINED = 8, ITEM_FIELD_STACK_COUNT = 14, ITEM_FIELD_DURABILITY = 46,
-    ITEM_FIELD_MAXDURABILITY = 47, CONTAINER_FIELD_NUM_SLOTS = 48, CONTAINER_FIELD_SLOT_1 = 50,
-    // 7.16: seven enchantments, 3 fields each: id, time left (ms), charges (vMaNGOS UpdateFields_1_12_1.h: 6 + 0x10)
-    ITEM_FIELD_ENCHANTMENT = 22, ITEM_FIELD_ENCHANTMENT_STRIDE = 3, ITEM_FIELD_ENCHANTMENT_COUNT = 7,
-    // corpses (vMaNGOS UpdateFields_1_12_1.h: OWNER 6-7, FACING 8, POS_X/Y/Z 9-11, DISPLAY_ID 12, ITEM 13..31 (display id | inventory type << 24),
-    // BYTES_1 32 (race, gender, skin, face), BYTES_2 33 (hair style, hair colour, facial hair), GUILD 34, FLAGS 35, DYNAMIC_FLAGS 36)
-    CORPSE_FIELD_OWNER = 6, CORPSE_FIELD_FACING = 8, CORPSE_FIELD_POS_X = 9, CORPSE_FIELD_DISPLAY_ID = 12, CORPSE_FIELD_ITEM = 13,
-    CORPSE_FIELD_BYTES_1 = 32, CORPSE_FIELD_BYTES_2 = 33, CORPSE_FIELD_GUILD = 34, CORPSE_FIELD_FLAGS = 35, CORPSE_FIELD_DYNAMIC_FLAGS = 36,
-    // dynamic objects (areas of ground spells): CASTER 6-7, BYTES 8, SPELLID 9, RADIUS 10 (float), POS_X/Y/Z 11-13, FACING 14
-    DYNAMICOBJECT_CASTER = 6, DYNAMICOBJECT_BYTES = 8, DYNAMICOBJECT_SPELLID = 9, DYNAMICOBJECT_RADIUS = 10, DYNAMICOBJECT_POS_X = 11,
-    DYNAMICOBJECT_FACING = 14,
-    GAMEOBJECT_CREATED_BY = 6, GAMEOBJECT_DISPLAYID = 8, GAMEOBJECT_FLAGS = 9, GAMEOBJECT_ROTATION = 10, GAMEOBJECT_STATE = 14,
-    GAMEOBJECT_DYN_FLAGS = 19, GAMEOBJECT_TYPE_ID = 21,
-};
+constexpr uint16_t kNone = 0xF000;
+extern uint16_t OBJECT_GUID;
+extern uint16_t OBJECT_TYPE;
+extern uint16_t OBJECT_ENTRY;
+extern uint16_t OBJECT_SCALE_X;
+extern uint16_t UNIT_TARGET;
+extern uint16_t UNIT_HEALTH;
+extern uint16_t UNIT_POWER1;
+extern uint16_t UNIT_MAXHEALTH;
+extern uint16_t UNIT_MAXPOWER1;
+extern uint16_t UNIT_LEVEL;
+extern uint16_t UNIT_FACTIONTEMPLATE;
+extern uint16_t UNIT_BYTES_0;
+extern uint16_t UNIT_FIELD_BASE_MANA;
+extern uint16_t PLAYER_FIELD_GLYPHS_1, PLAYER_GLYPHS_ENABLED;
+extern uint16_t UNIT_VIRTUAL_ITEM_SLOT_DISPLAY;
+extern uint16_t UNIT_VIRTUAL_ITEM_INFO;
+extern uint16_t UNIT_VIRTUAL_ITEM_SLOT_ID;
+extern uint16_t UNIT_FLAGS;
+extern uint16_t UNIT_FIELD_AURA;
+extern uint16_t UNIT_FIELD_AURAFLAGS;
+extern uint16_t UNIT_FIELD_AURALEVELS;
+extern uint16_t UNIT_FIELD_AURAAPPLICATIONS;
+extern uint16_t UNIT_BOUNDINGRADIUS;
+extern uint16_t UNIT_COMBATREACH;
+extern uint16_t UNIT_DISPLAYID;
+extern uint16_t UNIT_NATIVEDISPLAYID;
+extern uint16_t UNIT_FIELD_CHANNEL_OBJECT;
+extern uint16_t UNIT_FIELD_SUMMON;
+extern uint16_t UNIT_FIELD_SUMMONEDBY, UNIT_FIELD_CREATEDBY;
+extern uint16_t UNIT_FIELD_PETNUMBER;
+extern uint16_t UNIT_MOUNTDISPLAYID;
+extern uint16_t UNIT_BYTES_1;
+extern uint32_t BYTES_1_CREEP;
+extern uint8_t BANK_ITEM_END, BANK_BAG_END;   // inventory slots: bank items 39..ITEM_END-1, then bank bags   // the stealth bit inside UNIT_BYTES_1
+extern uint16_t UNIT_DYNAMIC_FLAGS;
+extern uint16_t UNIT_CHANNEL_SPELL;
+extern uint16_t UNIT_NPC_FLAGS;
+extern uint16_t UNIT_NPC_EMOTESTATE;
+extern uint16_t UNIT_END;
+extern uint16_t PLAYER_FLAGS;
+extern uint16_t PLAYER_SELF_RES_SPELL;   // 3.3.5a only
+extern uint16_t PLAYER_FIELD_ARENA_TEAM_INFO, PLAYER_FIELD_HONOR_CURRENCY, PLAYER_FIELD_ARENA_CURRENCY;   // 3.3.5a only
+extern uint16_t PLAYER_CHOSEN_TITLE, PLAYER_FIELD_KNOWN_TITLES;   // 3.3.5a only
+extern uint16_t PLAYER_BYTES;
+extern uint16_t PLAYER_BYTES_2;
+extern uint16_t PLAYER_VISIBLE_ITEM_1_0;
+extern uint16_t PLAYER_VISIBLE_ITEM_STRIDE;
+extern uint16_t PLAYER_FIELD_INV_SLOT_HEAD;
+extern uint16_t PLAYER_XP;
+extern uint16_t PLAYER_NEXT_LEVEL_XP;
+extern uint16_t PLAYER_REST_STATE_EXPERIENCE;
+extern uint16_t PLAYER_FIELD_COINAGE;
+extern uint16_t PLAYER_SKILL_INFO_1_1;
+extern uint16_t PLAYER_CHARACTER_POINTS1;
+extern uint16_t PLAYER_GUILDID;
+extern uint16_t UNIT_FIELD_BYTES_2;
+extern uint16_t PLAYER_QUEST_LOG_1_1;
+extern uint16_t PLAYER_END;
+extern uint16_t ITEM_FIELD_OWNER;
+extern uint16_t ITEM_FIELD_CONTAINED;
+extern uint16_t ITEM_FIELD_STACK_COUNT;
+extern uint16_t ITEM_FIELD_DURABILITY;
+extern uint16_t ITEM_FIELD_MAXDURABILITY;
+extern uint16_t CONTAINER_FIELD_NUM_SLOTS;
+extern uint16_t CONTAINER_FIELD_SLOT_1;
+extern uint16_t ITEM_FIELD_ENCHANTMENT;
+extern uint16_t ITEM_FIELD_ENCHANTMENT_STRIDE;
+extern uint16_t ITEM_FIELD_ENCHANTMENT_COUNT;
+extern uint16_t CORPSE_FIELD_OWNER;
+extern uint16_t CORPSE_FIELD_FACING;
+extern uint16_t CORPSE_FIELD_POS_X;
+extern uint16_t CORPSE_FIELD_DISPLAY_ID;
+extern uint16_t CORPSE_FIELD_ITEM;
+extern uint16_t CORPSE_FIELD_BYTES_1;
+extern uint16_t CORPSE_FIELD_BYTES_2;
+extern uint16_t CORPSE_FIELD_GUILD;
+extern uint16_t CORPSE_FIELD_FLAGS;
+extern uint16_t CORPSE_FIELD_DYNAMIC_FLAGS;
+extern uint16_t DYNAMICOBJECT_CASTER;
+extern uint16_t DYNAMICOBJECT_BYTES;
+extern uint16_t DYNAMICOBJECT_SPELLID;
+extern uint16_t DYNAMICOBJECT_RADIUS;
+extern uint16_t DYNAMICOBJECT_POS_X;
+extern uint16_t DYNAMICOBJECT_FACING;
+extern uint16_t GAMEOBJECT_CREATED_BY;
+extern uint16_t GAMEOBJECT_DISPLAYID;
+extern uint16_t GAMEOBJECT_FLAGS;
+extern uint16_t GAMEOBJECT_ROTATION;
+extern uint16_t GAMEOBJECT_STATE;
+extern uint16_t GAMEOBJECT_LEVEL;   // 3.3.5a: a ship's round trip in ms, as the server times it (0: no such field)
+extern uint16_t GAMEOBJECT_DYN_FLAGS;
+extern uint16_t GAMEOBJECT_TYPE_ID;
+void select(bool wotlk);
 }
 
 
@@ -81,6 +142,7 @@ struct WorldObject {
     // Transports (stage 5.21). A GO transport: the server's path progress when its create block arrived (UPDATEFLAG_TRANSPORT).
     uint32_t transportProgress = 0;
     bool hasTransportProgress = false;
+    uint64_t packedRotation = 0;   // 3.3.5a game objects
     // A path transport remains known after OUT_OF_RANGE (often a continent change).
     // Keep its real GUID and phase, but never use its stale position without a path pose.
     bool transportOutOfRange = false;
@@ -121,6 +183,7 @@ struct WorldObject {
     bool castGoAtObject = false;     // 6.36: at a game object (opening, gathering): the caster kneels instead of casting
     bool taxiFlight() const { return isUnitLike() && (field(UF::UNIT_FLAGS) & 0x00100000u) != 0; }   // UNIT_FLAG_TAXI_FLIGHT
     uint8_t standState() const { return (uint8_t)(field(UF::UNIT_BYTES_1) & 0xFF); }   // 0 stand, 1 sit, 3 sleep, 8 kneel ...
+    bool stealthed() const { return (field(UF::UNIT_BYTES_1) & UF::BYTES_1_CREEP) != 0; }   // Stealth, Prowl
     uint32_t emoteState() const { return field(UF::UNIT_NPC_EMOTESTATE); }             // looping Emotes.dbc id (work, dance)
 
     uint32_t field(uint16_t i) const { return i < fields.size() ? fields[i] : 0; }
@@ -185,6 +248,8 @@ public:
     // blocks (1.12 has none; tried first, then 1.12's), the spline also under TBC's flag 0x08000000, SMSG_MONSTER_MOVE with
     // Animation (u8 + u32) / Parabolic (f32 + u32) parts and at times zlib-compressed.
     bool turtle = false;
+    // 3.3.5a's object updates, monster moves, relayed movement and query answers (AzerothCore).
+    bool wotlk = false;
     void clear();
     void setSelf(uint64_t guid) { self_ = guid; }
     uint64_t self() const { return self_; }
@@ -220,7 +285,7 @@ public:
     std::vector<BlockNote> takeBlockNotes() { std::vector<BlockNote> v; v.swap(blockNotes_); return v; }
     // 7.28: transports from the previous session - the client puts them on their paths itself when the server is silent,
     // and drops them the moment a real create for the same entry arrives.
-    struct TransportMemory { uint32_t entry = 0, display = 0, progress = 0; uint64_t guid = 0; };
+    struct TransportMemory { uint32_t entry = 0, display = 0, progress = 0; uint64_t guid = 0; uint32_t period = 0; };
     // All progress values are measured at nowMs, NOT at each object's last create packet.
     std::vector<TransportMemory> transportMemory(uint32_t nowMs) const;
     uint64_t restoreTransport(const TransportMemory& memory, uint32_t nowMs);
@@ -229,6 +294,7 @@ public:
     void dropPredictedTransports(uint32_t entry);   // entry 0: all of them
     bool hasTransportEntry(uint32_t entry) const;
     bool hasPlayerName(uint64_t g) const { return playerNames_.count(g) != 0; }
+    std::string creatureName(uint32_t entry) const { auto it = creatureNames_.find(entry); return it == creatureNames_.end() ? std::string() : it->second.first; }
     bool hasCreatureInfo(uint32_t entry) const { return creatureNames_.count(entry) != 0; }
     bool hasGameObjectInfo(uint32_t entry) const { return goNames_.count(entry) != 0; }
     // SMSG_GAMEOBJECT_QUERY_RESPONSE: type and the 24 data values (chest / goober / quest giver: data[0] = lock id)
@@ -256,6 +322,8 @@ public:
 
 private:
     bool parseMovementBlock(Reader& r, WorldObject& o, uint32_t nowMs, bool transportTime = false);
+    bool parseMovementBlockWotlk(Reader& r, WorldObject& o, uint32_t nowMs);
+    void finishGameObjectWotlk(WorldObject& o);
     bool parseMovementOrCreate(Reader& r, WorldObject& o, uint32_t nowMs, bool withFields);   // 6.58: Turtle layout, then 1.12's
     bool parseFields(Reader& r, WorldObject* o);
     uint32_t nowMs_ = 0;
@@ -270,9 +338,12 @@ private:
     std::unordered_map<uint32_t, std::pair<std::string, std::string>> creatureNames_;
     std::unordered_map<uint32_t, std::pair<uint8_t, uint8_t>> creatureRank_;   // entry -> rank, type
 public:
+    uint32_t creatureFamily(uint32_t entry) const { auto it = creatureFamily_.find(entry); return it == creatureFamily_.end() ? 0 : it->second; }
+    void setCreatureFamily(uint32_t entry, uint32_t family) { creatureFamily_[entry] = family; }
     uint32_t creatureTypeFlags(uint32_t entry) const { auto it = creatureTypeFlags_.find(entry); return it == creatureTypeFlags_.end() ? 0 : it->second; }
 private:
     std::unordered_map<uint32_t, uint32_t> creatureTypeFlags_;   // entry -> type flags
+    std::unordered_map<uint32_t, uint32_t> creatureFamily_;      // entry -> family
     std::unordered_map<uint32_t, std::string> goNames_;
     std::unordered_map<uint32_t, GoInfo> goInfo_;
     std::vector<uint64_t> created_;

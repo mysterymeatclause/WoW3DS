@@ -27,9 +27,15 @@ BUILD		:=	build
 FOREVER_DIR	:=	../net/forever
 MBEDTLS_DIR	:=	$(FOREVER_DIR)/extern/mbedtls/library
 MINIZ_DIR	:=	$(FOREVER_DIR)/extern/miniz
+ifeq ($(wildcard $(FOREVER_DIR)/fclient.cpp),)
+# The published repository has no fclient / fcharacter sources (.gitignore): build without Forever (login.hpp stubs it).
+FOREVER_DIR	:=
+MBEDTLS_DIR	:=
+MINIZ_DIR	:=
+endif
 SOURCES		:=	source ../net ../net/offline ../net/offline/slm ../net/offline/events ../net/offline/movement ../net/offline/personality ../net/offline/emotions ../net/offline/memory ../net/offline/dialogue $(FOREVER_DIR) $(MBEDTLS_DIR) $(MINIZ_DIR)
 DATA		:=	data
-INCLUDES	:=	include ../common ../net $(FOREVER_DIR) $(FOREVER_DIR)/extern/mbedtls/include $(MINIZ_DIR) $(OPENDSP_REL)/include
+INCLUDES	:=	include ../common ../net $(if $(FOREVER_DIR),$(FOREVER_DIR) $(FOREVER_DIR)/extern/mbedtls/include) $(MINIZ_DIR) $(OPENDSP_REL)/include
 GRAPHICS	:=
 ROMFS		:=	romfs
 

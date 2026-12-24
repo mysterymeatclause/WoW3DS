@@ -25,9 +25,10 @@ struct CreatureBuildInfo {
 };
 
 // fixedTex(filename, needsAlpha) -> TEX id (0 = failed) for type-0 (hard-coded) textures.
+// keepHair (player race models): geosets 1-399 (hair, facial hair, horns) are not simplified towards maxTris.
 std::vector<uint8_t> buildCreatureBlob(const wowee::pipeline::M2Model& m, int maxTris,
                                        const std::function<uint32_t(const std::string&, bool)>& fixedTex,
-                                       CreatureBuildInfo& info, size_t animBudgetBytes = 0);
+                                       CreatureBuildInfo& info, size_t animBudgetBytes = 0, bool keepHair = false);
 
 // Animation ids baked (first variation of each), in priority order: stand, death, walk, run, the attacks,
 // swimming (always kept); then wounds, ready stances, strafing, parry / dodge, spells, jumping, riding,

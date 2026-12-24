@@ -62,5 +62,14 @@ if ow:
 # 6.59c: nothing written for the buildings too big for an object
 check(E.get((F("OWMO"), 0x80000000 | exp["giantObj"])) is None and E.get((F("OWMO"), 0x80000000 | exp["wideObj"])) is None,
       "no OWMO for the city-sized Giant / Wide")
+# an M2 game object with a collision mesh: its solid shape, an OWMO entry without parts, beside its CDSP
+sh = E.get((F("OWMO"), 0xC0000000 | exp["fenceObj"]))
+check(sh is not None and dsp(exp["fenceObj"]) is not None, "fence object: a solid shape and a CDSP")
+if sh:
+    parts, tris, rad = struct.unpack_from("<IIf", b, sh[0])
+    bmin = struct.unpack_from("<3f", b, sh[0] + 12); bmax = struct.unpack_from("<3f", b, sh[0] + 24)
+    check(parts == 0 and tris >= 12 and 40 + tris * 36 <= sh[1], f"fence shape: {parts} parts, {tris} triangles")
+    check(abs(bmin[0] + 3) < 0.2 and abs(bmax[0] - 3) < 0.2 and abs(bmax[2] - 1.2) < 0.1, f"fence shape box {bmin} .. {bmax}")
+check(E.get((F("OWMO"), 0xC0000000 | exp["rug"])) is None, "no shape for a model without a collision mesh")
 print("WORLD OBJECTS CONVERT:", "FAIL" if bad else "PASS")
 sys.exit(1 if bad else 0)

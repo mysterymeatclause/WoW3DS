@@ -34,6 +34,8 @@ enum : uint16_t {
 };
 constexpr uint16_t kBuybackGuid1 = 0x270, kBuybackPrice1 = 0x4CA;
 constexpr uint32_t kBuybackSlotStart = 69, kBuybackSlots = 12;
+constexpr uint16_t kBuybackGuid1Wotlk = 472, kBuybackPrice1Wotlk = 1201;   // 3.3.5a's fields and first slot
+constexpr uint32_t kBuybackSlotStartWotlk = 74;
 constexpr uint32_t kNpcRepair = 0x4000;
 
 const char* buyErrorText(uint8_t e) {
@@ -111,12 +113,13 @@ std::vector<BuybackItem> GameSession::buybackItems() const {
     const WorldObject* me = selfObject();
     if (!me) return out;
     for (uint32_t i = 0; i < kBuybackSlots; ++i) {
-        uint64_t g = (uint64_t)me->field(kBuybackGuid1 + 2 * i) | ((uint64_t)me->field(kBuybackGuid1 + 2 * i + 1) << 32);
+        const uint16_t first = wotlk_ ? kBuybackGuid1Wotlk : kBuybackGuid1;
+        uint64_t g = (uint64_t)me->field((uint16_t)(first + 2 * i)) | ((uint64_t)me->field((uint16_t)(first + 2 * i + 1)) << 32);
         if (!g) continue;
         BuybackItem b;
-        b.slot = kBuybackSlotStart + i;
+        b.slot = (wotlk_ ? kBuybackSlotStartWotlk : kBuybackSlotStart) + i;
         b.guid = g;
-        b.price = me->field(kBuybackPrice1 + i);
+        b.price = me->field((uint16_t)((wotlk_ ? kBuybackPrice1Wotlk : kBuybackPrice1) + i));
         if (const WorldObject* o = objects.find(g)) {
             b.entry = o->entry();
             b.count = std::max<uint32_t>(1, o->field(UF::ITEM_FIELD_STACK_COUNT));
@@ -127,7 +130,8 @@ std::vector<BuybackItem> GameSession::buybackItems() const {
 }
 
 bool GameSession::buybackItem(const BuybackItem& b, uint32_t nowMs) {
-    if (!vendor.open || b.slot < kBuybackSlotStart || b.slot >= kBuybackSlotStart + kBuybackSlots) return false;
+    const uint32_t firstSlot = wotlk_ ? kBuybackSlotStartWotlk : kBuybackSlotStart;
+    if (!vendor.open || b.slot < firstSlot || b.slot >= firstSlot + kBuybackSlots) return false;
     if (b.price > money()) { error("You don't have enough money.", Vocal::NotEnoughMoney, nowMs); return false; }
     Writer w;
     w.u64(vendor.npc);

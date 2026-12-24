@@ -922,6 +922,37 @@ bool readCamTrack(const std::vector<uint8_t>& m, size_t at, CamTrack& tr) {
     return true;
 }
 
+// WotLK (M2 version 264): a 20-byte track (interp, global sequence, times, values), times and values one array per animation.
+// A camera has one; of several the longest is the flight. Its keys are always value, in, out (36 bytes).
+bool readCamTrackWotlk(const std::vector<uint8_t>& m, size_t at, CamTrack& tr) {
+    if (at + 20 > m.size()) return false;
+    tr.interp = rd16(&m[at]);
+    const uint32_t nT = rd32(&m[at + 4]), oT = rd32(&m[at + 8]), nV = rd32(&m[at + 12]), oV = rd32(&m[at + 16]);
+    const uint32_t n = std::min(nT, nV);
+    if (!n || n > 1000 || (uint64_t)oT + n * 8ull > m.size() || (uint64_t)oV + n * 8ull > m.size()) return false;
+    uint32_t count = 0, times = 0, values = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t ct = rd32(&m[oT + i * 8]), ot = rd32(&m[oT + i * 8 + 4]);
+        const uint32_t cv = rd32(&m[oV + i * 8]), ov = rd32(&m[oV + i * 8 + 4]);
+        const uint32_t c = std::min(ct, cv);
+        if (c <= count || c > 100000 || (uint64_t)ot + c * 4ull > m.size() || (uint64_t)ov + c * 36ull > m.size()) continue;
+        count = c; times = ot; values = ov;
+    }
+    if (!count) return false;
+    const uint32_t first = rd32(&m[times]);
+    for (uint32_t k = 0; k < count; ++k) {
+        const uint32_t tk = rd32(&m[times + k * 4]);
+        if (tk < first || (!tr.t.empty() && tk - first <= tr.t.back())) continue;
+        float v[3];
+        std::memcpy(v, &m[values + (size_t)k * 36], 12);
+        if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2])) continue;
+        tr.t.push_back(tk - first);
+        tr.v.insert(tr.v.end(), v, v + 3);
+    }
+    tr.stride = 36;
+    return !tr.t.empty();
+}
+
 // 7.08: between keys the camera follows a Catmull-Rom curve through the key values, timed by the keys (the tangents of the file
 // were used before as Hermite tangents / Bezier control points - their meaning was a guess, and a wrong one threw the camera
 // about). Interpolation 0 holds each key, 1 is linear.
@@ -1001,14 +1032,18 @@ size_t exportCinematics(const DataDir& data, const DbcTable& se, const std::unor
                 if (verbose) std::printf("  cinematic %u: camera model %s not readable\n", sid, model.c_str());
                 continue;
             }
-            const uint32_t nCam = rd32(&m[0x124]), oCam = rd32(&m[0x128]);   // vanilla header (version 256)
-            if (!nCam || (uint64_t)oCam + 124 > m.size()) continue;
+            // the camera: vanilla (version 256) 124 bytes with 28-byte tracks, WotLK (264) 100 bytes with 20-byte tracks
+            const bool wotlk = rd32(&m[4]) >= 264;
+            const size_t hdr = wotlk ? 0x110 : 0x124, camSize = wotlk ? 100 : 124;
+            const uint32_t nCam = rd32(&m[hdr]), oCam = rd32(&m[hdr + 4]);
+            if (!nCam || (uint64_t)oCam + camSize > m.size()) continue;
             CamTrack pos, tgt;
-            if (!readCamTrack(m, oCam + 16, pos)) continue;
-            const bool haveTgt = readCamTrack(m, oCam + 56, tgt);
+            auto readTrack = wotlk ? readCamTrackWotlk : readCamTrack;
+            if (!readTrack(m, oCam + 16, pos)) continue;
+            const bool haveTgt = readTrack(m, oCam + (wotlk ? 48 : 56), tgt);
             float pb[3], tb[3];
-            std::memcpy(pb, &m[oCam + 44], 12);
-            std::memcpy(tb, &m[oCam + 84], 12);
+            std::memcpy(pb, &m[oCam + (wotlk ? 36 : 44)], 12);
+            std::memcpy(tb, &m[oCam + (wotlk ? 68 : 84)], 12);
             const float ox = cam.f32(cr, 3), oy = cam.f32(cr, 4), oz = cam.f32(cr, 5), fo = cam.f32(cr, 6);
             const float co = std::cos(fo), so_ = std::sin(fo);
             auto world = [&](const float l[3], float w[3]) {

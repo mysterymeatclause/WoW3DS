@@ -371,6 +371,9 @@ typedef struct {
 #define W3D_OBJWMO_MAX_PARTS  4096u
 #define W3D_OBJWMO_MAX_COLL   200000u
 #define W3D_OBJWMO_MAX_EXTENT 531.0f   /* yd, x and y of the collision box */
+// An OWMO entry with no parts under W3D_OBJSHAPE_ID | display: only the solid shape of an M2 game object (the model itself is
+// drawn from its CDSP entry).
+#define W3D_OBJSHAPE_ID 0xC0000000u
 static inline int w3d_objwmo_valid(const uint8_t* b, uint32_t size) {
     if (!b || size < sizeof(W3dObjWmoHeader)) return 0;
     const W3dObjWmoHeader* h = (const W3dObjWmoHeader*)b;
@@ -510,6 +513,7 @@ enum W3dAnimId {
     W3D_ANIM_ATTACK_RIFLE = 49, W3D_ANIM_LOOT = 50, W3D_ANIM_READY_SPELL_DIRECTED = 51, W3D_ANIM_READY_SPELL_OMNI = 52,
     W3D_ANIM_SPELL_CAST_DIRECTED = 53, W3D_ANIM_SPELL_CAST_OMNI = 54, W3D_ANIM_BATTLE_ROAR = 55,
     W3D_ANIM_EMOTE_TALK = 60, W3D_ANIM_ATTACK_OFF = 87, W3D_ANIM_SHEATHE = 89, W3D_ANIM_HIP_SHEATHE = 90, W3D_ANIM_MOUNT = 91, W3D_ANIM_FLY = 135,
+    W3D_ANIM_HOVER = 193, W3D_ANIM_FLY_STAND = 229, W3D_ANIM_FLY_WALK = 233, W3D_ANIM_FLY_RUN = 234,
     W3D_ANIM_SIT_GROUND_DOWN = 96, W3D_ANIM_SIT_GROUND = 97, W3D_ANIM_SIT_GROUND_UP = 98,
     W3D_ANIM_SLEEP_DOWN = 99, W3D_ANIM_SLEEP = 100, W3D_ANIM_SLEEP_UP = 101,
     W3D_ANIM_SIT_CHAIR_LOW = 102, W3D_ANIM_SIT_CHAIR_MED = 103, W3D_ANIM_SIT_CHAIR_HIGH = 104,
@@ -688,7 +692,9 @@ typedef struct {
 #define W3D_CHAR_ATLAS 128
 
 enum W3dCharSectionKind { W3D_CSEC_SKIN = 0, W3D_CSEC_FACE = 1, W3D_CSEC_FACIAL_HAIR = 2, W3D_CSEC_HAIR = 3,
-                          W3D_CSEC_UNDERWEAR = 4 };
+                          W3D_CSEC_UNDERWEAR = 4,
+                          W3D_CSEC_SCALP = 5 };   // the hair painted on the head: img = face lower, face upper
+enum { W3D_CSEC_DK_ONLY = 1, W3D_CSEC_NOT_NEW = 2 };   // W3dCharSection::pad (3.3.5a packs; 0 in older ones)
 
 typedef struct {
     uint16_t w, h;                // pixels
@@ -700,7 +706,7 @@ typedef struct {
     uint8_t  kind;                // W3dCharSectionKind
     uint8_t  variation;           // face / facial hair / hair style (0 for skin, underwear)
     uint8_t  color;               // skin colour (skin, face, underwear) or hair colour
-    uint8_t  pad;
+    uint8_t  pad;                 // who may choose it at creation: 0 anyone, W3D_CSEC_DK_ONLY, W3D_CSEC_NOT_NEW
     uint32_t img[2];              // CIMG ids, 0 = none. skin: base; face: lower, upper; facial hair: lower,
                                   // upper; underwear: pelvis, torso; hair: img[0] = TEX id
 } W3dCharSection;                 // 12 bytes
@@ -737,6 +743,7 @@ static inline uint32_t w3d_char_id(uint32_t race, uint32_t sex) { return race * 
 //   7 foot        (128, 224, 128, 32)
 #define W3D_ITEM_REGIONS 8
 #define W3D_ITEM_HELMS 16            // helmet models per race / sex: index (race - 1) * 2 + sex, races 1..8
+#define W3D_ITEM_HELMS_BC 4          // ... and of 3.3.5a's Blood Elves (10) and Draenei (11): (race - 10) * 2 + sex
 
 // Equipment slots of the player (PLAYER_VISIBLE_ITEM / inventory slot numbers).
 enum W3dEquipSlot { W3D_EQ_HEAD = 0, W3D_EQ_NECK = 1, W3D_EQ_SHOULDERS = 2, W3D_EQ_SHIRT = 3, W3D_EQ_CHEST = 4,
@@ -753,9 +760,11 @@ typedef struct {
     uint32_t model[2];            // MODL ids: [0] the weapon / shield / left shoulder (the left model, else the right),
                                   // [1] the right shoulder
     uint32_t helm[W3D_ITEM_HELMS];   // MODL ids of the helmet per race / sex (0 = no model for that body)
-} W3dItemDisplay;                 // 148 bytes
+    uint32_t helmBc[W3D_ITEM_HELMS_BC];   // appended later: an entry of W3D_ITEM_DISPLAY_MIN bytes has no such field
+} W3dItemDisplay;                 // 164 bytes
+#define W3D_ITEM_DISPLAY_MIN 148
 
-static inline int w3d_item_valid(const uint8_t* blob, uint32_t size) { (void)blob; return size >= sizeof(W3dItemDisplay); }
+static inline int w3d_item_valid(const uint8_t* blob, uint32_t size) { (void)blob; return size >= W3D_ITEM_DISPLAY_MIN; }
 
 // Entry id of a tile's TERR / PLCM / WATR / COLL / LIQD entries.
 static inline uint32_t w3d_tile_id(uint32_t tileX, uint32_t tileY) { return tileX * 64u + tileY; }

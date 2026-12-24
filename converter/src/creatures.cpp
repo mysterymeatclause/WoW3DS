@@ -9,11 +9,13 @@
 //   CharacterFacialHairStyles: Race 0, Sex 1, Variation 2, then Geoset100/300/200 at 3/4/5, or at 6/7/8 when the
 //                        file has 9+ fields (WoWee detectFacialHairFields)
 //   CharSections: Race 1, Sex 2, BaseSection 3, Variation 4, Color 5, Texture1 6
+//     (3.3.5a: Texture1 4, Flags 7, Variation 8, Color 9)
 // Humanoid geosets (NPCs here, players on the 3DS): w3d_humanoid_geosets in common/w3d_character.h.
 // Players (--players): one CHRS entry per race/sex + CIMG body texture layers, see characters below.
 #include "conv.h"
 #include "creature_model.h"
 #include "w3d_character.h"
+#include "w3d_collision.h"
 
 #include <algorithm>
 #include <chrono>
@@ -152,6 +154,16 @@ bool findDeck(const wowee::pipeline::M2Model& m, TransportDeck& out) {
 }
 
 // ------------------------------------------------------------------ players (stage 5.5)
+// CharSections has 10 columns in both forms. 3.3.5a moved the three texture names in front of Flags / Variation / Color:
+// there column 4 holds string offsets and column 8 a small variation number (1.12: the other way round).
+struct SectionCols { uint32_t var, color, tex; };
+SectionCols sectionCols(const Dbc& s) {
+    uint32_t max4 = 0, max8 = 0;
+    if (s.fields >= 10)
+        for (uint32_t r = 0; r < s.records; ++r) { max4 = std::max(max4, s.u32(r, 4)); max8 = std::max(max8, s.u32(r, 8)); }
+    return max4 >= 256 && max8 < 256 ? SectionCols{8, 9, 4} : SectionCols{4, 5, 6};
+}
+
 // Region of a CharSections layer on the 256x256 character atlas (WoWee character_renderer regionFor).
 struct Region { int x, y, w, h; };
 const Region kBase = {0, 0, 256, 256}, kFaceUpper = {0, 160, 128, 32}, kFaceLower = {0, 192, 128, 64},
@@ -171,18 +183,20 @@ Region underwearRegion(const std::string& path, int column) {
 }
 
 const char* raceFolder(uint32_t race) {
-    static const char* k[] = {"", "Human", "Orc", "Dwarf", "NightElf", "Scourge", "Tauren", "Gnome", "Troll", "Goblin", "BloodElf"};
-    return race >= 1 && race <= 10 ? k[race] : "";
+    static const char* k[] = {"", "Human", "Orc", "Dwarf", "NightElf", "Scourge", "Tauren", "Gnome", "Troll", "Goblin", "BloodElf", "Draenei"};
+    return race >= 1 && race <= 11 ? k[race] : "";
 }
 // 6.95: the Turtle WoW races (9 Goblin, 10 High Elf): the folder of the model; a High Elf wears the Blood Elf model or, if the
 // client has a folder of its own, "HighElf". The first folder whose model exists is used.
 const char* const* raceFolderAlternatives(uint32_t race) {
-    static const char* const g[] = {"Goblin", nullptr}, * const h[] = {"BloodElf", "HighElf", nullptr};
+    static const char* const g[] = {"Goblin", nullptr}, * const h[] = {"BloodElf", "HighElf", nullptr},
+                      * const d[] = {"Draenei", nullptr};
     static const char* const none[] = {nullptr};
     static const char* const* single[9];
     static const char* one[9][2];
     if (race == 9) return g;
     if (race == 10) return h;
+    if (race == 11) return d;   // 3.3.5a
     if (race >= 1 && race <= 8) {
         one[race][0] = raceFolder(race);
         one[race][1] = nullptr;
@@ -274,7 +288,7 @@ static void convertCharactersImpl(const Options& o, const DataDir& data, PackWri
         ++st.charImages;
         return id;
     };
-    for (uint32_t race = 1; race <= 10; ++race)
+    for (uint32_t race = 1; race <= 11; ++race)
         for (uint32_t sex = 0; sex <= 1; ++sex) {
             const char* folder = raceFolder(race);
             const char* sx = sex ? "Female" : "Male";
@@ -306,6 +320,7 @@ static void convertCharactersImpl(const Options& o, const DataDir& data, PackWri
                 if (cdi.f32(r, 4) > 0) { hdr.scale = cdi.f32(r, 4); break; }
             }
             std::vector<W3dCharSection> secs;
+            const SectionCols sc = sections ? sectionCols(*sections) : SectionCols{4, 5, 6};
             if (sections)
                 for (uint32_t r = 0; r < sections->records; ++r) {
                     if (sections->u32(r, 1) != race || sections->u32(r, 2) != sex) continue;
@@ -313,9 +328,13 @@ static void convertCharactersImpl(const Options& o, const DataDir& data, PackWri
                     if (kind > W3D_CSEC_UNDERWEAR) continue;
                     W3dCharSection c{};
                     c.kind = (uint8_t)kind;
-                    c.variation = (uint8_t)sections->u32(r, 4);
-                    c.color = (uint8_t)sections->u32(r, 5);
-                    std::string t1 = sections->str(r, 6), t2 = sections->str(r, 7);
+                    c.variation = (uint8_t)sections->u32(r, sc.var);
+                    c.color = (uint8_t)sections->u32(r, sc.color);
+                    if (sc.var == 8) {   // 3.3.5a Flags (column 7): 0x1 a new character may have it, 0x4 Death Knights only
+                        const uint32_t fl = sections->u32(r, 7);
+                        c.pad = !(fl & 1) ? W3D_CSEC_NOT_NEW : (fl & 4) ? W3D_CSEC_DK_ONLY : 0;
+                    }
+                    std::string t1 = sections->str(r, sc.tex), t2 = sections->str(r, sc.tex + 1);
                     switch (kind) {
                         case W3D_CSEC_SKIN: c.img[0] = addLayer(t1, kBase); break;
                         case W3D_CSEC_FACE:
@@ -332,6 +351,13 @@ static void convertCharactersImpl(const Options& o, const DataDir& data, PackWri
                                 c.img[0] = addTextureFromGame(pack, data, t1, o.creatureTex, o.texFormat,
                                                               mi.info.needsAlpha[W3D_CTEX_HAIR], o.verbose);
                                 if (c.img[0]) ++st.texturesOk; else ++st.texturesFailed;
+                            }
+                            {   // columns 2 and 3: the hair painted on the head itself; without it the head shows bald patches
+                                W3dCharSection s = c;
+                                s.kind = W3D_CSEC_SCALP;
+                                s.img[0] = addLayer(t2, kFaceLower);
+                                s.img[1] = addLayer(sections->str(r, sc.tex + 2), kFaceUpper);
+                                if (s.img[0] || s.img[1]) secs.push_back(s);
                             }
                             break;
                     }
@@ -528,6 +554,92 @@ static void convertTransports(const Options& o, const DataDir& data, PackWriter&
                     st.defaultObjectBytes / 1048576.0, defWords.empty() ? "all of them (6.12)" : o.defaultObjectWords.c_str());
 }
 
+size_t addObjectShapes(const Options& o, const DataDir& data, PackWriter& pack) {
+    Dbc gdi;
+    if (o.noWalls || o.noFloors || !gdi.load(data, "GameObjectDisplayInfo.dbc")) return 0;
+    std::map<std::string, std::vector<float>> shapes;   // model path -> collision triangles (9 floats each)
+    size_t done = 0;
+    for (uint32_t r = 0; r < gdi.records; ++r) {
+        const std::string mdx = gdi.str(r, 1);
+        if (mdx.empty()) continue;
+        std::string lm = mdx;
+        std::transform(lm.begin(), lm.end(), lm.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        if (lm.size() > 4 && lm.compare(lm.size() - 4, 4, ".wmo") == 0) continue;   // (buildings have theirs)
+        const std::string m2 = wowee::pipeline::modelPathToM2(mdx);
+        const std::string key = DataDir::normalize(m2);
+        auto it = shapes.find(key);
+        if (it == shapes.end()) {
+            std::vector<float>& c = shapes[key];
+            std::vector<uint8_t> bytes;
+            if (data.read(m2, bytes)) {
+                c = m2CollisionTris(loadM2(bytes), o, false, nullptr);
+                if (c.size() / 9 > W3D_OBJWMO_MAX_COLL) c.clear();
+                size_t walls = 0;
+                for (size_t k = 0; k + 8 < c.size(); k += 9) {
+                    const glm::vec3 a(c[k], c[k + 1], c[k + 2]), b(c[k + 3], c[k + 4], c[k + 5]), d(c[k + 6], c[k + 7], c[k + 8]);
+                    const glm::vec3 n = glm::cross(b - a, d - a);
+                    const float len = glm::length(n);
+                    walls += len > 1e-6f && std::fabs(n.z) / len < W3D_WALK_MIN_NZ;
+                }
+                // (in the log: whether the game gives the crystals a shape at all - the same models are used as scenery)
+                if (lm.find("crystal") != std::string::npos)
+                    std::printf("  crystal shape %s: %zu triangles, %zu of them walls\n", m2.c_str(), c.size() / 9, walls);
+            }
+            it = shapes.find(key);
+        }
+        const std::vector<float>& c = it->second;
+        if (c.empty()) continue;
+        W3dObjWmoHeader h{};
+        h.collTriCount = (uint32_t)(c.size() / 9);
+        float r2 = 0;
+        for (int k = 0; k < 3; ++k) { h.bmin[k] = 1e9f; h.bmax[k] = -1e9f; }
+        for (size_t i = 0; i + 2 < c.size(); i += 3) {
+            for (int k = 0; k < 3; ++k) { h.bmin[k] = std::min(h.bmin[k], c[i + k]); h.bmax[k] = std::max(h.bmax[k], c[i + k]); }
+            r2 = std::max(r2, c[i] * c[i] + c[i + 1] * c[i + 1] + c[i + 2] * c[i + 2]);
+        }
+        if (h.bmax[0] - h.bmin[0] > W3D_OBJWMO_MAX_EXTENT || h.bmax[1] - h.bmin[1] > W3D_OBJWMO_MAX_EXTENT) continue;
+        h.radius = std::sqrt(r2);
+        Blob b;
+        b.put(h);
+        for (float f : c) b.put(f);
+        if (pack.add(W3D_ENTRY_OBJWMO, W3D_OBJSHAPE_ID | gdi.u32(r, 0), std::move(b.data))) ++done;
+    }
+    return done;
+}
+
+size_t convertCharacterModels(const Options& o, const DataDir& data, PackWriter& pack, ConvStats& st) {
+    size_t done = 0;
+    for (uint32_t race = 1; race <= 11; ++race)
+        for (uint32_t sex = 0; sex <= 1; ++sex)
+            for (const char* const* f = raceFolderAlternatives(race); *f; ++f) {
+                const char* sx = sex ? "Female" : "Male";
+                const std::string m2 = std::string("Character\\") + *f + "\\" + sx + "\\" + *f + sx + ".m2";
+                std::vector<uint8_t> bytes;
+                if (!data.read(m2, bytes)) continue;
+                wowee::pipeline::M2Model m = loadM2(bytes);
+                if (m.batches.empty() || m.indices.empty()) {
+                    std::vector<uint8_t> skin;
+                    if (data.read(wowee::pipeline::skinPathForM2(m2), skin)) wowee::pipeline::M2Loader::loadSkin(skin, m);
+                }
+                loadExternalAnims(data, m2, bytes, m);
+                auto fixedTex = [&](const std::string& file, bool alpha) {
+                    return addTextureFromGame(pack, data, file, o.creatureTex, o.texFormat, alpha, o.verbose);
+                };
+                CreatureBuildInfo info;
+                auto blob = buildCreatureBlob(m, o.playerTris, fixedTex, info, (size_t)o.playerAnimKb * 1024, true);
+                if (blob.empty()) {
+                    std::fprintf(stderr, "  character model failed: %s (%s)\n", m2.c_str(), info.error.c_str());
+                    ++st.creatureModelsFailed;
+                    continue;
+                }
+                pack.add(W3D_ENTRY_CREATURE, pack.keyId(W3D_ENTRY_CREATURE, DataDir::normalize(m2)), std::move(blob));
+                if (o.verbose) std::printf("  character %s: %zu triangles, %zu animations\n", m2.c_str(), info.tris, info.seqs);
+                ++done;
+                break;
+            }
+    return done;
+}
+
 bool convertCreatures(const Options& o, const DataDir& data, PackWriter& pack, ConvStats& st) {
     Dbc cdi, cmd, cdie, hair, facial, sections;
     if (!cdi.load(data, "CreatureDisplayInfo.dbc") || !cmd.load(data, "CreatureModelData.dbc")) {
@@ -540,7 +652,7 @@ bool convertCreatures(const Options& o, const DataDir& data, PackWriter& pack, C
     bool haveSections = sections.load(data, "CharSections.dbc");
     Dbc items;   // ItemDisplayInfo (vanilla): ID 0, GeosetGroup1..3 at 6..8 (WoWee classic dbc_layouts)
     bool haveItems = items.load(data, "ItemDisplayInfo.dbc") && items.fields > 8;
-    const uint32_t itemGG1 = 6;
+    const uint32_t itemGG1 = items.fields >= 25 ? 7 : 6;   // 3.3.5a has a second icon column
     std::map<uint32_t, uint32_t> itemRow;
     if (haveItems) for (uint32_t r = 0; r < items.records; ++r) itemRow[items.u32(r, 0)] = r;
 
@@ -572,11 +684,12 @@ bool convertCreatures(const Options& o, const DataDir& data, PackWriter& pack, C
             facialGeosets[key3(facial.u32(r, 0), facial.u32(r, 1), facial.u32(r, 2))] =
                 {(uint16_t)facial.u32(r, fg100), (uint16_t)facial.u32(r, fg200), (uint16_t)facial.u32(r, fg300)};
     std::map<std::pair<uint32_t, uint32_t>, std::string> hairTexture;   // (race<<8|sex, style<<8|color) -> texture
+    const SectionCols sc = haveSections ? sectionCols(sections) : SectionCols{4, 5, 6};
     if (haveSections)
         for (uint32_t r = 0; r < sections.records; ++r)
             if (sections.u32(r, 3) == 3)   // hair
-                hairTexture[{sections.u32(r, 1) << 8 | sections.u32(r, 2), sections.u32(r, 4) << 8 | sections.u32(r, 5)}] =
-                    sections.str(r, 6);
+                hairTexture[{sections.u32(r, 1) << 8 | sections.u32(r, 2), sections.u32(r, sc.var) << 8 | sections.u32(r, sc.color)}] =
+                    sections.str(r, sc.tex);
 
     std::set<uint32_t> only;
     if (!o.creatureDisplays.empty()) {
@@ -599,6 +712,7 @@ bool convertCreatures(const Options& o, const DataDir& data, PackWriter& pack, C
             std::vector<uint8_t> skin;
             if (data.read(wowee::pipeline::skinPathForM2(m2), skin)) wowee::pipeline::M2Loader::loadSkin(skin, m);
         }
+        loadExternalAnims(data, m2, bytes, m);
         if (o.transports) mi.deckOk = findDeck(m, mi.deck);
         auto fixedTex = [&](const std::string& f, bool alpha) {
             uint32_t id = addTextureFromGame(pack, data, f, o.creatureTex, o.texFormat, alpha, o.verbose);
@@ -610,7 +724,7 @@ bool convertCreatures(const Options& o, const DataDir& data, PackWriter& pack, C
         // character (race) models carry every emote players use: a larger animation budget than creatures
         const bool character = key.rfind("character/", 0) == 0;
         auto blob = buildCreatureBlob(m, character ? o.playerTris : o.creatureTris, fixedTex, mi.info,
-                                      (size_t)(character ? o.playerAnimKb : o.creatureAnimKb) * 1024);
+                                      (size_t)(character ? o.playerAnimKb : o.creatureAnimKb) * 1024, character);
         st.creatureSec += std::chrono::duration<double>(std::chrono::steady_clock::now() - tb).count() -
                           (textureTiming().readDecodeSec + textureTiming().encodeSec - texBefore);
         if (blob.empty()) {
@@ -735,6 +849,7 @@ bool convertCreatures(const Options& o, const DataDir& data, PackWriter& pack, C
         if (!o.noItems) convertItems(o, data, pack, st);   // stage 5.19: armour, helmets, shoulders, weapons for players
     }
     if (o.transports || o.gameobjects || o.creatures) convertTransports(o, data, pack, st, modelFor);
+    if (o.gameobjects || o.creatures) std::printf("  solid shapes of game objects: %zu displays\n", addObjectShapes(o, data, pack));
     return true;
 }
 

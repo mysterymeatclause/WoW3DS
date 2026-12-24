@@ -118,7 +118,7 @@ icon   slot_16      Interface\PaperDoll\UI-PaperDoll-Slot-SecondaryHand.blp
 icon   slot_17      Interface\PaperDoll\UI-PaperDoll-Slot-Ranged.blp
 icon   slot_18      Interface\PaperDoll\UI-PaperDoll-Slot-Tabard.blp
 icon   slot_19      Interface\PaperDoll\UI-PaperDoll-Slot-Bag.blp|Interface\PaperDoll\UI-Backpack-EmptySlot.blp
-grid   class        Interface\Glues\CharacterCreate\UI-CharacterCreate-Classes.blp 4 4 1:0,0 8:1,0 4:2,0 11:3,0 3:0,1 7:1,1 5:2,1 9:3,1 2:0,2
+grid   class        Interface\Glues\CharacterCreate\UI-CharacterCreate-Classes.blp 4 4 1:0,0 8:1,0 4:2,0 11:3,0 3:0,1 7:1,1 5:2,1 9:3,1 2:0,2 6:1,2
 # stage 5.29: login and character screens (Interface\Glues); what is missing is drawn as a plain frame
 sprite glue_logo      Interface\Glues\Common\Glues-WoW-Logo.blp 0 0 1 1 192 96
 edge   glue_border    Interface\Glues\Common\Glue-Tooltip-Border.blp|Interface\Tooltips\UI-Tooltip-Border.blp 8
@@ -225,7 +225,7 @@ std::map<int, Cell> raceIconCells(const DataDir& data, const Image& sheet, bool 
     std::map<int, Cell> out;
     static const std::pair<const char*, int> kKeys[] = {{"HUMAN", 1},    {"ORC", 2},    {"DWARF", 3},  {"NIGHTELF", 4}, {"SCOURGE", 5},
                                                         {"UNDEAD", 5},   {"TAUREN", 6}, {"GNOME", 7},  {"TROLL", 8},    {"GOBLIN", 9},
-                                                        {"BLOODELF", 10}, {"HIGHELF", 10}};
+                                                        {"BLOODELF", 10}, {"HIGHELF", 10}, {"DRAENEI", 11}};
     std::vector<uint8_t> b;
     for (const char* f : {"Interface\\GlueXML\\CharacterCreate.lua", "Interface\\FrameXML\\CharacterCreate.lua"}) {
         if (!data.read(f, b)) continue;
@@ -242,9 +242,9 @@ std::map<int, Cell> raceIconCells(const DataDir& data, const Image& sheet, bool 
         if (!out.empty()) return out;
     }
     if (sheet.w == 2 * sheet.h) {   // no lua: the TBC sheet (8 x 4; Draenei / Blood Elf in the fifth column)
-        static const int kCol[11] = {0, 0, 3, 1, 3, 1, 0, 2, 2, 4, 4};   // by race; Goblin has no cell in TBC
-        static const int kRow[11] = {0, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1};
-        for (int race = 1; race <= 10; ++race) {
+        static const int kCol[12] = {0, 0, 3, 1, 3, 1, 0, 2, 2, 4, 4, 4};   // by race; Goblin has no cell in TBC
+        static const int kRow[12] = {0, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1, 0};
+        for (int race = 1; race <= 11; ++race) {
             if (race == 9) continue;
             for (int sex = 0; sex < 2; ++sex) {
                 const float u0 = kCol[race] / 8.0f, v0 = (kRow[race] + 2 * sex) / 4.0f;
@@ -568,7 +568,8 @@ bool convertUi(const UiOptions& uo, const DataDir& data, bool verbose) {
         if (spell.load(data, "Spell.dbc") && !iconPathById.empty()) {
             int nameCol = spellNameColumn(spell);
             if (nameCol < 0) nameCol = 120;
-            const uint32_t iconCol = (uint32_t)nameCol - 3, effCol = (uint32_t)nameCol - 59, trigCol = (uint32_t)nameCol - 11;
+            const SpellCols col = spellCols(spell, nameCol);
+            const uint32_t iconCol = (uint32_t)nameCol - 3, effCol = col.effect, trigCol = col.trigger;
             std::unordered_map<uint32_t, uint32_t> iconOf;
             for (uint32_t r = 0; r < spell.records; ++r) iconOf[spell.u32(r, 0)] = spell.u32(r, iconCol);
             for (uint32_t r = 0; r < spell.records; ++r) {

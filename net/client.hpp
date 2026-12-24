@@ -22,6 +22,8 @@ struct ClientVersion {
     uint16_t worldBuild = 0;      // CMSG_AUTH_SESSION's build; 0 = 'build'. 6.58: Turtle-type servers (1.18.1) log in with 7272
                                   // and keep 5875 for the world (turtle-agent, tortoise-wow realmd)
     static ClientVersion turtle() { ClientVersion v; v.minor = 18; v.build = 7272; v.worldBuild = 5875; return v; }
+    static ClientVersion wotlk() { ClientVersion v; v.major = 3; v.minor = 3; v.patch = 5; v.build = 12340; v.authProtocol = 8; return v; }
+    bool isWotlk() const { return build == 12340; }
     std::string locale = "enUS";
 };
 
@@ -93,9 +95,9 @@ struct CharCreateInfo {
     uint8_t race = 1, cls = 1, gender = 0, skin = 0, face = 0, hairStyle = 0, hairColor = 0, facialHair = 0, outfit = 0;
 };
 // SMSG_CHAR_CREATE / SMSG_CHAR_DELETE result codes (vMaNGOS ResponseCodes, 1.12)
-enum : uint8_t { CHAR_CREATE_SUCCESS = 0x2E, CHAR_DELETE_SUCCESS = 0x39 };
-const char* charCreateResultText(uint8_t code);   // "Name already in use" ...
-const char* charDeleteResultText(uint8_t code);
+enum : uint8_t { CHAR_CREATE_SUCCESS = 0x2E, CHAR_DELETE_SUCCESS = 0x39, WOTLK_CHAR_CREATE_SUCCESS = 0x2F, WOTLK_CHAR_DELETE_SUCCESS = 0x47 };
+const char* charCreateResultText(uint8_t code, bool wotlk = false);   // "Name already in use" ...
+const char* charDeleteResultText(uint8_t code, bool wotlk = false);
 
 struct Packet {
     uint16_t opcode = 0;
@@ -110,6 +112,8 @@ public:
 
     bool start(const std::string& hostPort, const std::string& account, const Bytes& sessionKey,
                const ClientVersion& ver = ClientVersion());
+    // 3.3.5a: CMSG_AUTH_SESSION names the realm (Realm::id of the realm list); set before the challenge arrives.
+    uint32_t realmId = 1;
     void update();
     void requestCharacters();
     void login(uint64_t guid);

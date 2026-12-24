@@ -14,7 +14,7 @@
 namespace objcoll {
 
 // tris: 9 floats each (object space). false: nothing to collide with.
-bool build(const float* tris, uint32_t triCount, std::vector<uint8_t>& out);
+bool build(const float* tris, uint32_t triCount, std::vector<uint8_t>& out, bool model = false);   // model: an M2 shape
 
 struct Placed {
     const uint8_t* coll = nullptr;  // build()'s blob
@@ -29,5 +29,14 @@ bool floorAt(const Placed& p, float x, float y, float zFeet, float step, float* 
 bool ceilingAbove(const Placed& p, float x, float y, float zFrom, float* ceil);
 // Walls: the move from -> *to of a walker (radius r) pushed out of the object's walls; true when it changed.
 bool collideMove(const Placed& p, float fromX, float fromY, float zFeet, float r, float* toX, float* toY);
+
+// Whether an M2 game object's collision mesh stands in the way (type: GAMEOBJECT_TYPE_ID, state: GAMEOBJECT_STATE).
+// A door or button only while closed (state 1); chairs never (the server seats a player inside them); lifts and ships
+// (11, 15) are carried by their decks.
+inline bool shapeIsSolid(uint32_t goType, uint32_t goState) {
+    if (goType == 7 || goType == 11 || goType == 15) return false;
+    if (goType == 0 || goType == 1) return goState == 1;
+    return true;
+}
 
 }  // namespace objcoll

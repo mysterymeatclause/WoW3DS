@@ -227,6 +227,7 @@ const char* const kInventoryResult[] = {
 
 std::string castResultText(uint32_t code) {
     if (code < sizeof kCastResult / sizeof *kCastResult) return kCastResult[code];
+    if (code == 255) return "You can't do that right now";   // a 3.3.5a refusal with no 1.12 counterpart
     return "Unknown reason (" + std::to_string(code) + ")";
 }
 

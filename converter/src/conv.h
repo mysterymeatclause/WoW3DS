@@ -254,7 +254,7 @@ uint32_t addTextureFromGame(PackWriter& pack, const DataDir& data, const std::st
 // ------------------------------------------------------------ geometry
 struct ModelSource {               // engine-neutral mesh before packing
     struct V { float p[3]; float n[3]; float uv[2]; };
-    struct Sub { uint32_t texId; uint8_t blend, flags; std::vector<uint32_t> idx; uint16_t tag = 0, uvAnim = 0xFFFF; };   // tag: stage 5.35; uvAnim: 6.41, an index into uvTracks - both kept apart in the merge
+    struct Sub { uint32_t texId; uint8_t blend, flags; std::vector<uint32_t> idx; uint16_t tag = 0, uvAnim = 0xFFFF; bool standIn = false; };   // tag: stage 5.35; uvAnim: 6.41, an index into uvTracks - both kept apart in the merge; standIn: the one empty triangle that carries a model with nothing to draw
     struct UvTrack { uint32_t periodMs = 0; std::vector<W3dUvKey> keys; };   // 6.41: one baked texture transform (see w3d_format.h)
     std::vector<UvTrack> uvTracks;
     std::vector<W3dPortal> portals;   // 6.42: the portals of a WMO group (w3d_format.h), written behind the UV table
@@ -394,6 +394,7 @@ bool wmoObjectParts(PackWriter& pack, const DataDir& data, const std::string& pa
 // A WDBC table (DBFilesClient\\<name>), fields read as u32 / f32 / string offsets.
 struct DbcTable {
     uint32_t records = 0, fields = 0, recSize = 0, strSize = 0;
+    bool wotlk = false;   // the 3.3.5a form of this table (16 language columns in each text group instead of 8)
     std::vector<uint8_t> b;
     bool load(const DataDir& data, const char* name);
     uint32_t u32(uint32_t r, uint32_t f) const;
@@ -403,6 +404,17 @@ struct DbcTable {
     std::string loc(uint32_t r, uint32_t base, uint32_t count = 8) const;
 };
 
+// The Spell.dbc columns the exports read. 1.12's are relative to the name column (custom clients shift them together);
+// 3.3.5a (234 fields, name 136) reordered and added columns, so they are listed outright.
+struct SpellCols {
+    uint32_t school, category, attr, attr2, targets, castTime, recovery, catRecovery, procChance, procCharges, maxLevel, baseLevel,
+        spellLevel, duration, power, cost, costPerLevel, range, stack, totem, reagent, reagentCount, equipClass, equipSub, equipInv,
+        effect, dieSides, perLevel, basePoints, targetA, targetB, radius, amplitude, multiple, chain, itemType, misc, trigger, combo,
+        name, rank, desc, tip, maxTargets;
+    bool wotlk;   // school is a bit mask; SpellRange.dbc has hostile and friendly pairs
+};
+int spellNameColumn(const DbcTable& spell);
+SpellCols spellCols(const DbcTable& spell, int nameCol);
 // Spell names for the action bar of the 3DS client: spells.txt ("id<TAB>name<TAB>rank" lines, stage 5.8).
 // 7.16: which game languages the client really has (non-empty / translated Spell.dbc text columns;
 // ruRU when the base column is Cyrillic). Empty when the DBC cannot be read.
@@ -411,6 +423,8 @@ bool exportSpellNames(const DataDir& data, const std::string& path, bool verbose
 bool exportFactions(const DataDir& data, const std::string& path, bool verbose);
 // Talent trees (talents.txt) and flight masters (taxi.txt) for the 3DS client (UI stages 4/6).
 bool exportTalents(const DataDir& data, const std::string& path, bool verbose);
+bool exportBarber(const DataDir& data, const std::string& path, bool verbose);
+bool exportTitles(const DataDir& data, const std::string& path, bool verbose);
 bool exportTaxi(const DataDir& data, const std::string& path, bool verbose);
 // Spell descriptions (6.20, spelldesc.bin): the text of every spell with its numbers filled in ($s1, $d, $o1, ${$m1*2} ...), for
 // the spell book / talents / buffs and the Use: / Equip: lines of item tooltips. Format: "SDSC", u32 version 1, u32 count,
@@ -433,6 +447,8 @@ bool exportSkills(const DataDir& data, const std::string& path, bool verbose);
 bool exportRecipes(const DataDir& data, const std::string& path, bool verbose);
 bool exportEnchants(const DataDir& data, const std::string& path, bool verbose);   // 7.16: @enchant lines in spells.txt
 bool exportLocks(const DataDir& data, const std::string& path, bool verbose);
+bool exportAchievements(const DataDir& data, const std::string& path, bool verbose);   // 3.3.5a: achievements.txt
+bool exportDungeons(const DataDir& data, const std::string& path, bool verbose);       // 3.3.5a: dungeons.txt
 // areatriggers.txt (AreaTrigger.dbc, stage 5.28): the zones the client reports with CMSG_AREATRIGGER (dungeon doors, the tram).
 bool exportAreaTriggers(const DataDir& data, const std::string& path, bool verbose);
 bool exportEmotes(const DataDir& data, const std::string& path, bool verbose);
@@ -500,6 +516,12 @@ bool convertItems(const Options& o, const DataDir& data, PackWriter& pack, ConvS
 
 // Creatures: CMDL/CDSP entries for CreatureDisplayInfo (o.creatures).
 bool convertCreatures(const Options& o, const DataDir& data, PackWriter& pack, ConvStats& st);
+// --character-models: only the player race models (characters.w3dp, which the app takes over the shared pool's), so that a fix
+// to them does not need a whole conversion again. Returns how many were written.
+size_t convertCharacterModels(const Options& o, const DataDir& data, PackWriter& pack, ConvStats& st);
+// The solid shapes of the game objects whose model is an M2 (crystals, doors, ore veins, mailboxes ...): the model's collision
+// mesh as an OWMO entry with no parts, id W3D_OBJSHAPE_ID | display. Also part of characters.w3dp. Returns how many.
+size_t addObjectShapes(const Options& o, const DataDir& data, PackWriter& pack);
 // Stage 5.29: the login / character screen scenes (MODL + GLUE entries), with the player models.
 bool convertGlueScenes(const Options& o, const DataDir& data, PackWriter& pack, ConvStats& st);
 // 6.61 (skybox.cpp): the sky models of LightSkybox.dbc as SKYB + MODL entries (the pool with --all). Returns the number written.
@@ -571,6 +593,9 @@ int  printPackInfo(const std::string& path);   // validator, returns 0 if pack i
 // 6.43 (m2_fix.cpp): M2Loader::load, then the bone tracks of a 1.12 / 2.x file rebuilt with inclusive key ranges (WoWee dropped
 // single-key sequences: T-poses). Use it for every M2 whose bones are baked. g_m2TracksFixed counts the bone tracks it changed.
 wowee::pipeline::M2Model loadM2(const std::vector<uint8_t>& bytes);
+// A model's collision mesh as 9 floats per triangle, within the per-model budget (model.cpp); empty when it has none.
+std::vector<float> m2CollisionTris(const wowee::pipeline::M2Model& m, const Options& o, bool collisionOnly, bool* simplified);
+void loadExternalAnims(const DataDir& data, const std::string& m2Path, const std::vector<uint8_t>& bytes, wowee::pipeline::M2Model& m);   // 3.3.5a .anim files
 size_t fixVanillaBoneTracks(const std::vector<uint8_t>& bytes, wowee::pipeline::M2Model& m);
 extern std::atomic<size_t> g_m2TracksFixed;
 size_t m2Emitters(const wowee::pipeline::M2Model& mdl, PackWriter& pack, const DataDir& data, const Options& o, ConvStats& st,

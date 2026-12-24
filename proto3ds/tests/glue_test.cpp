@@ -118,20 +118,21 @@ int main(int argc, char** argv) {
     CHECK(r.step(A) == GlueAction::Offline || r.step(A) == GlueAction::Quit);
     CHECK(r.step(START) == GlueAction::Quit);
     CHECK(r.step(0, 160, 24 + 2 * 34 + 10) == GlueAction::EditPassword);   // tap the password row
-    CHECK(r.step(0, 160, 140) == GlueAction::Login);
-    CHECK(r.step(0, 50, 180) == GlueAction::Offline);
+    CHECK(r.step(0, 80, 140) == GlueAction::Login);
+    CHECK(r.step(0, 240, 140) == GlueAction::OpenSaved);
+    CHECK(r.step(0, 50, 180) == GlueAction::ToggleOfflineProfile);
     CHECK(r.step(0, 160, 180) == GlueAction::ToggleProtocol);
     // waiting and errors
     r.m.wait = "Connecting...";
     r.step();
     r.shot("login_wait");
-    CHECK(r.step(0, 160, 140) != GlueAction::Login);                 // the dialog is modal
+    CHECK(r.step(0, 80, 140) != GlueAction::Login);                 // the dialog is modal
     CHECK(r.step(A) == GlueAction::CancelWait);
     r.m.wait.clear();
     r.m.message = "Unable to connect. Please check your Internet connection and try again.";
     r.step();
     r.shot("login_error");
-    CHECK(r.step(0, 160, 140) != GlueAction::Login);
+    CHECK(r.step(0, 80, 140) != GlueAction::Login);
     CHECK(r.step(B) == GlueAction::DismissMessage);
     r.m.message.clear();
 
@@ -269,6 +270,99 @@ int main(int argc, char** argv) {
     texts.addOutfit(1, 1, 0, {{7101, 5}, {7002, 8}, {1234, 18}, {55, 13}});
     CHECK(texts.outfit(1, 1, 0, disp, inv) && disp[4] == 7101 && disp[7] == 7002 && disp[15] == 55);
     CHECK(glue::slotForInventoryType(18) < 0 && glue::slotForInventoryType(20) == 4 && glue::slotForInventoryType(17) == 15);
+    // ------------------------------------------------------------ saved logins
+    {
+        LoginBook book;
+        const std::string path = r.dir + "/logins.txt";
+        remove(path.c_str());
+        CHECK(!book.load(path.c_str()) && book.all().empty());
+        SavedLogin one;
+        one.server = "logon.example.org"; one.account = "Tester"; one.client = "wotlk"; one.realm = "Alpha"; one.character = "Northone";
+        SavedLogin two = one;
+        two.server = "other.example.net:3724"; two.account = "second"; two.client = "vanilla"; two.realm.clear(); two.character.clear();
+        book.use(one);
+        book.use(two);
+        CHECK(book.all().size() == 2 && book.all()[0].account == "second");
+        SavedLogin again = one;
+        again.account = "TESTER"; again.server = "LOGON.example.org";
+        CHECK(book.indexOf(again) == 1);                              // names ignore case
+        again.character = "Northtwo";
+        CHECK(book.played(again) && book.all()[1].character == "Northtwo" && !book.played(again));
+        book.use(again);
+        CHECK(book.all().size() == 2 && book.all()[0].character == "Northtwo");
+        SavedLogin other = again;
+        other.client = "vanilla";
+        CHECK(book.indexOf(other) < 0);                               // another game version is another login
+        CHECK(book.save(path.c_str()));
+        LoginBook read;
+        CHECK(read.load(path.c_str()) && read.all().size() == 2 && read.all()[0].realm == "Alpha" && read.all()[0].client == "wotlk" &&
+              read.all()[1].server == "other.example.net:3724" && read.all()[1].character.empty());
+        for (int i = 0; i < 30; ++i) {
+            SavedLogin n = one;
+            n.account = "acc" + std::to_string(i);
+            read.use(n);
+        }
+        CHECK(read.all().size() == LoginBook::kMax && read.all()[0].account == "acc29");
+        read.remove(0);
+        CHECK(read.all().size() == LoginBook::kMax - 1 && read.all()[0].account == "acc28");
+
+        r.m.screen = GlueScreen::Login;
+        r.m.message.clear();
+        r.m.wait.clear();
+        r.m.wotlk = true;
+        r.m.saved = &book.all();
+        r.settle();
+        r.shot("login_saved_button");
+        r.step(LEFT);
+        for (int i = 0; i < 4; ++i) r.step(DOWN);
+        for (int i = 0; i < 3; ++i) r.step(LEFT);
+        CHECK(r.step(A) == GlueAction::OpenSaved);                    // reachable with the D-pad
+        CHECK(r.step(0, 240, 140) == GlueAction::OpenSaved);
+        r.m.screen = GlueScreen::Saved;
+        r.ui.saved = 0;
+        r.settle();
+        r.shot("saved");
+        r.step(DOWN);
+        CHECK(r.ui.saved == 1 && r.step(A) == GlueAction::SavedUse);
+        CHECK(r.step(B) == GlueAction::SavedBack);
+        CHECK(r.step(X) == GlueAction::SavedAdd);
+        CHECK(r.step(0, 100, 22 + 5) == GlueAction::None && r.ui.saved == 0);   // a tap chooses ...
+        CHECK(r.step(0, 100, 22 + 5) == GlueAction::SavedUse);                  // ... a second one uses it
+        CHECK(r.step(0, 60, 190) == GlueAction::SavedAdd);
+        CHECK(r.step(0, 60, 220) == GlueAction::SavedUse);
+        CHECK(r.step(0, 240, 220) == GlueAction::SavedBack);
+        CHECK(r.step(Y) == GlueAction::None);                          // removing asks first
+        r.step();
+        r.shot("saved_remove");
+        CHECK(r.step(B) == GlueAction::None);
+        r.step(Y);
+        CHECK(r.step(A) == GlueAction::SavedDelete);
+        CHECK(r.step(0, 240, 190) == GlueAction::None);
+        r.step();
+        {   // the dialog's Okay, on the touch screen
+            bool got = false;
+            for (int y = 100; y < 180 && !got; y += 4) got = r.step(0, 100, y) == GlueAction::SavedDelete;
+            CHECK(got);
+        }
+        std::vector<SavedLogin> none, many(read.all());
+        r.m.saved = &many;
+        r.ui.saved = 12;
+        r.settle();
+        r.step();
+        r.shot("saved_many");
+        r.m.saved = &none;
+        r.ui.saved = 0;
+        r.settle();
+        r.step();
+        r.shot("saved_empty");
+        CHECK(r.step(A) == GlueAction::None && r.step(Y) == GlueAction::None && r.step(0, 60, 220) == GlueAction::None);
+        r.ui.focusLoginNext();
+        r.m.screen = GlueScreen::Login;
+        r.settle();
+        CHECK(r.step(A) == GlueAction::Login);                          // after picking: one press to log in
+        r.m.wotlk = false;
+        r.m.saved = nullptr;
+    }
     // a sheet of every screenshot (2 per row)
     const int cw = kHudW, ch = kHudH + kTouchH;
     Canvas sheet(cw * 2 + 6, (int)((g_shots.size() + 1) / 2) * (ch + 6), 0xFF202020u);

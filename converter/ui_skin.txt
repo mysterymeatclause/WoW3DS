@@ -80,7 +80,7 @@ icon   slot_16      Interface\PaperDoll\UI-PaperDoll-Slot-SecondaryHand.blp
 icon   slot_17      Interface\PaperDoll\UI-PaperDoll-Slot-Ranged.blp
 icon   slot_18      Interface\PaperDoll\UI-PaperDoll-Slot-Tabard.blp
 icon   slot_19      Interface\PaperDoll\UI-PaperDoll-Slot-Bag.blp|Interface\PaperDoll\UI-Backpack-EmptySlot.blp
-grid   class        Interface\Glues\CharacterCreate\UI-CharacterCreate-Classes.blp 4 4 1:0,0 8:1,0 4:2,0 11:3,0 3:0,1 7:1,1 5:2,1 9:3,1 2:0,2
+grid   class        Interface\Glues\CharacterCreate\UI-CharacterCreate-Classes.blp 4 4 1:0,0 8:1,0 4:2,0 11:3,0 3:0,1 7:1,1 5:2,1 9:3,1 2:0,2 6:1,2
 # stage 5.29: login and character screens (Interface\Glues); what is missing is drawn as a plain frame
 sprite glue_logo      Interface\Glues\Common\Glues-WoW-Logo.blp 0 0 1 1 192 96
 edge   glue_border    Interface\Glues\Common\Glue-Tooltip-Border.blp|Interface\Tooltips\UI-Tooltip-Border.blp 8

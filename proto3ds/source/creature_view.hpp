@@ -47,12 +47,15 @@ struct CreatureSeen {
     bool castGoDirected = false;
     bool castGoObject = false;   // ... at a game object (opening, gathering): the unit gets up from its knees, no spell release
     CastLook castGoLook = CastLook::Spell;
+    uint16_t castGoAnim = 0, precastAnim = 0;   // the animations the spell names (3.3.5a; 0 = by castGoLook / casting)
     // 6.87: shooting - a ranged attack went off a moment ago (Auto Shot repeats every 2-3 s) or one is being aimed (Aimed
     // Shot): the unit holds the bow / gun / throwing weapon in its ready stance instead of its melee one. Spell = none.
     CastLook rangedStance = CastLook::Spell;
     uint32_t mountDisplay = 0;   // UNIT_FIELD_MOUNTDISPLAYID: riding (the mount is drawn under the unit)
+    bool hover = false;          // 3.3.5a anim tier hover / fly (val'kyr): the model's flying stand and moves
     bool flying = false;         // on a taxi flight (UNIT_FLAG_TAXI_FLIGHT): the mount flies
     bool ghost = false;          // 6.62: a ghost player / a spirit healer: translucent and blue
+    bool stealth = false;        // Stealth / Prowl: translucent, crouched stand and walk
     float farFade = 1.0f;        // stage 6.12: < 1 at the far edge of the distance units are drawn to (main.cpp)
     // Worn items (stage 5.19): ItemDisplayInfo id and inventory type per W3dEquipSlot (0 = empty / not known yet).
     // Players: PLAYER_VISIBLE_ITEM + the item query (hidden helmet / cloak left out); creatures: the three

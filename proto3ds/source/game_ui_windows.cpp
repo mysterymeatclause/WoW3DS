@@ -77,8 +77,20 @@ void GameUi::drawDeath(w3n::GameSession& g, const Input& in) {
             btn(70, y + 30, 180, 30, std::string(tr("Release Spirit", "Освободить дух")) + useKey, Act::Release, 0, Style::Primary);
             list_.textCentered(kTouchW / 2, y + 68, tr("You will return as a ghost at the nearest graveyard.",
                                                        "Вы вернётесь призраком на ближайшем кладбище."), kGrey);
+            if (const uint32_t res = g.selfResSpell())   // a soulstone, Reincarnation
+                btn(70, y + 86, 180, 28, g.spellNames.name(res), Act::SelfRes, 0, Style::Normal);
         }
         answerY = y + 100;
+    } else if (life == w3n::Life::Ghost && g.bg.active()) {   // battleground: the spirit guides resurrect in waves
+        list_.textCentered(kTouchW / 2, y, tr("You are a ghost.", "Вы — призрак."), kCyan, true, Font::Large);
+        if (g.bg.spiritGuide && (int32_t)(g.bg.resurrectAtMs - in.nowMs) > 0) {
+            snprintf(b, sizeof b, tr("Resurrecting in %u s", "Воскрешение через %u с"), (unsigned)((g.bg.resurrectAtMs - in.nowMs + 999) / 1000));
+            list_.textCentered(kTouchW / 2, y + 40, b, kGold, true, Font::Large);
+        } else {
+            list_.textCentered(kTouchW / 2, y + 40, g.bg.spiritGuide ? tr("Waiting for the spirit guide...", "Ждём проводника душ...")
+                                                                      : tr("Release, then stay by a spirit guide.", "Стойте рядом с проводником душ."), kText, true, Font::Normal);
+        }
+        answerY = y + 90;
     } else if (life == w3n::Life::Ghost) {
         list_.textCentered(kTouchW / 2, y, tr("You are a ghost.", "Вы — призрак."), kCyan, true, Font::Large);
         float d = g.corpseDistance(in.pos);
@@ -119,6 +131,11 @@ void GameUi::drawLoot(w3n::GameSession& g) {
     window(4, kTop + 2, kTouchW - 8, kContentH - 4, true);
     const w3n::LootWindow& w = g.lootWindow;
     int y = kTop + 8;
+    if (lootGive_ >= 0) {
+        for (const w3n::LootSlot& s : w.items)
+            if (s.slot == lootGive_ && s.master) { drawMasterPick(g); return; }
+        lootGive_ = -1;
+    }
     if (w.money) {
         list_.rect(10, y, kTouchW - 20, 24, kRow);
         ui::Image coin = assets().namedIcon("money");
@@ -133,7 +150,8 @@ void GameUi::drawLoot(w3n::GameSession& g) {
         list_.rect(10, y, kTouchW - 20, 24, i % 2 ? kRowAlt : kRow);
         iconBox(12, y + 1, 21, itemIcon(g, s.itemId), g.itemName(s.itemId), qualityColor(info ? info->quality : 1));
         std::string nm = g.itemName(s.itemId) + (s.count > 1 ? " x" + std::to_string(s.count) : std::string());
-        list_.textFit(38, y + 4, nm, kTouchW - 60, qualityColor(info ? info->quality : 1), true, Font::Normal);
+        list_.textFit(38, y + 4, nm, kTouchW - (s.master ? 120 : 60), qualityColor(info ? info->quality : 1), true, Font::Normal);
+        if (s.master) list_.textRight(kTouchW - 16, y + 6, tr("hand out", "раздать"), kGold);
         Button& b = region(10, y, kTouchW - 20, 24, Act::LootItem, (int)i);
         b.infoKind = 1;
         b.infoId = s.itemId;
@@ -356,7 +374,7 @@ void GameUi::drawItemInfo(w3n::GameSession& g) {
         for (size_t i = 0; i < lines.size(); ++i) {
             const std::string& l = lines[i];
             uint32_t c = i == 0 ? qualityColor(info->quality)
-                       : l.rfind("Use:", 0) == 0 || l.rfind("Equip:", 0) == 0 || l.rfind("Chance", 0) == 0 || l.rfind("Enchant:", 0) == 0 ? kGreen
+                       : l.rfind("Use:", 0) == 0 || l.rfind("Equip:", 0) == 0 || l.rfind("Chance", 0) == 0 || l.rfind("Enchant:", 0) == 0 || l.rfind("Gem:", 0) == 0 || l.find(" socket: ") != std::string::npos ? kGreen
                        : l[0] == '"' ? kYellow : l.rfind("Sell", 0) == 0 || l.rfind("No sell", 0) == 0 ? kGrey
                        : l.rfind("Requires", 0) == 0 && g.selfObject() && info->requiredLevel > g.selfObject()->level() ? kRed : kText;
             Font f = i == 0 ? Font::Normal : Font::Small;
@@ -387,7 +405,7 @@ void GameUi::drawItemCard(w3n::GameSession& g) {
             const std::string& l = lines[i];
             if (l.empty()) continue;
             const uint32_t c = i == 0 ? qualityColor(info->quality)
-                             : l.rfind("Use:", 0) == 0 || l.rfind("Equip:", 0) == 0 || l.rfind("Chance", 0) == 0 || l.rfind("Enchant:", 0) == 0 ? kGreen
+                             : l.rfind("Use:", 0) == 0 || l.rfind("Equip:", 0) == 0 || l.rfind("Chance", 0) == 0 || l.rfind("Enchant:", 0) == 0 || l.rfind("Gem:", 0) == 0 || l.find(" socket: ") != std::string::npos ? kGreen
                              : l[0] == '"' ? kYellow : l.rfind("Sell", 0) == 0 || l.rfind("No sell", 0) == 0 ? kGrey
                              : l.rfind("Requires", 0) == 0 && g.selfObject() && info->requiredLevel > g.selfObject()->level() ? kRed : kText;
             const Font f = i == 0 ? Font::Normal : Font::Small;
@@ -434,11 +452,24 @@ void GameUi::drawSpellInfo(w3n::GameSession& g, const Input& in) {
         std::string l1, l2;
         char f[48];
         if (const w3n::SpellNames::Cost* c = g.spellNames.cost(facts)) {   // "25 Mana" first, as the original's tooltip
-            static const char* kPw[5] = {"Mana", "Rage", "Focus", "Energy", "Happiness"};
+            static const char* kPw[7] = {"Mana", "Rage", "Focus", "Energy", "Happiness", "", "Runic Power"};
             uint32_t amt = c->amount;   // (ManaCostPerlevel: 0 for nearly every 1.12 spell - left out)
-            if (c->power == 1) amt /= 10;
-            snprintf(f, sizeof f, "%u %s", (unsigned)amt, kPw[c->power]);
-            l1 = f;
+            if (c->power == 1 || c->power == 6) amt /= 10;
+            if (c->percent) {   // 3.3.5a: a share of the base mana
+                const w3n::WorldObject* me = g.selfObject();
+                const uint32_t base = me ? me->field(w3n::UF::UNIT_FIELD_BASE_MANA) : 0;
+                if (base) amt += base * c->percent / 100;
+            }
+            if (c->power < 7 && amt) {
+                snprintf(f, sizeof f, "%u %s", (unsigned)amt, kPw[c->power]);
+                l1 = f;
+            }
+            static const char* kRune[3] = {"Blood", "Unholy", "Frost"};
+            for (int i = 0; i < 3; ++i)
+                if (c->rune[i]) {
+                    snprintf(f, sizeof f, "%u %s", (unsigned)c->rune[i], kRune[i]);
+                    l1 += (l1.empty() ? "" : " ") + std::string(f);
+                }
         }
         if (!g.spellNames.passive(facts)) {
             const uint32_t ms = g.spellNames.castMs(facts);
@@ -687,38 +718,72 @@ void GameUi::drawBank(w3n::GameSession& g, const Input& in) {
     btn(2, kTop + 2, 70, 19, tr("Bank", "Банк"), Act::BankMode, 0, bankMode_ == 0 ? Style::ToggleOn : Style::Toggle, Font::Small);
     btn(74, kTop + 2, 70, 19, tr("Bags", "Сумки"), Act::BankMode, 1, bankMode_ == 1 ? Style::ToggleOn : Style::Toggle, Font::Small);
     char b[48];
-    snprintf(b, sizeof b, "%s %d/6", tr("bag slots", "ячейки сумок"), g.bankBagSlots());
+    snprintf(b, sizeof b, "%s %d/%d", tr("bag slots", "ячейки сумок"), g.bankBagSlots(), g.bankBagMax());
     list_.text(150, kTop + 6, b, kGrey);
     btn(kTouchW - 52, kTop + 2, 50, 19, "✕", Act::BankClose, 0, Style::Normal, Font::Small);
-    std::vector<w3n::InvItem> items = bankMode_ == 0 ? g.bankItems() : sellable(g);
-    if (bankMode_ == 0)   // the bank bags themselves are not moved from here
-        items.erase(std::remove_if(items.begin(), items.end(), [](const w3n::InvItem& it) {
-                        return it.bag == w3n::kBagSelf && it.slot >= w3n::kSlotBankBagFirst; }), items.end());
-    const int cols = 7, per = 21, cell = 42;
-    const int pages = std::max(1, ((int)items.size() + per - 1) / per);
+    const std::vector<w3n::InvItem> bank = g.bankItems();
+    const std::vector<w3n::InvItem> items = bankMode_ == 0 ? bank : sellable(g);
+    // the bank: 28 slots of its own (24 on 1.12) and the bags in its bag slots, in their places, empty ones too
+    const int slots = w3n::UF::BANK_ITEM_END - w3n::kSlotBankFirst;
+    const w3n::InvItem* bags[8] = {};
+    for (const w3n::InvItem& it : bank)
+        if (it.bag == w3n::kBagSelf && it.slot >= w3n::UF::BANK_ITEM_END && it.slot - w3n::UF::BANK_ITEM_END < 8)
+            bags[it.slot - w3n::UF::BANK_ITEM_END] = &it;
+    int bagSize = 0;
+    if (bankBag_) {
+        const w3n::InvItem* bag = bags[bankBag_ - w3n::UF::BANK_ITEM_END];
+        if (const w3n::ItemInfo* info = bag ? g.itemInfo(bag->entry) : nullptr) bagSize = (int)info->containerSlots;
+        if (!bagSize) bankBag_ = 0;
+    }
+    const int cols = 7, per = 28, cell = 31, top = kTop + 25;
+    const int count = bankMode_ == 1 ? (int)items.size() : bankBag_ ? bagSize : slots;
+    const int pages = std::max(1, (count + per - 1) / per);
     page_ = std::min(page_, pages - 1);
     if (bankSel_ >= (int)items.size()) bankSel_ = -1;
-    if (items.empty()) list_.text(10, kTop + 30, bankMode_ == 0 ? tr("The bank is empty.", "В банке пусто.") : tr("Your bags are empty.", "Сумки пусты."), kGrey, true, Font::Normal);
-    for (int k = 0; k < per; ++k) {
-        int idx = page_ * per + k;
-        if (idx >= (int)items.size()) break;
+    auto item = [&](int idx, int x, int y, Act act, int arg) {
         const w3n::InvItem& it = items[idx];
-        const int x = 6 + (k % cols) * cell, y = kTop + 24 + (k / cols) * cell;
         const w3n::ItemInfo* info = g.itemInfo(it.entry);
         itemGlow(it, x + 1, y + 1, cell - 4);
         iconBox(x + 1, y + 1, cell - 4, itemIcon(g, it.entry), g.itemName(it.entry), qualityColor(info ? info->quality : 1));
-        if (it.count > 1) list_.textRight(x + cell - 4, y + cell - 14, std::to_string(it.count), kWhite, true);
+        if (it.count > 1) list_.textRight(x + cell - 3, y + cell - 13, std::to_string(it.count), kWhite, true);
         if (idx == bankSel_) list_.outline(x - 1, y - 1, cell, cell, kGold);
-        Button& bt = region(x - 1, y - 1, cell, cell, Act::BankPick, idx);
+        Button& bt = region(x - 1, y - 1, cell, cell, act, arg);
         bt.infoKind = 4;
         bt.infoId = it.entry;
         bt.guid = it.guid;
+    };
+    for (int k = 0; k < per && page_ * per + k < std::max(count, bankMode_ == 0 ? per : 0); ++k) {
+        const int n = page_ * per + k;
+        if (n >= count) break;
+        const int x = 6 + (k % cols) * cell, y = top + (k / cols) * cell;
+        int idx = -1;
+        if (bankMode_ == 1) idx = n;
+        else
+            for (int i = 0; i < (int)items.size(); ++i)
+                if (bankBag_ ? items[i].bag == bankBag_ && items[i].slot == n
+                             : items[i].bag == w3n::kBagSelf && items[i].slot == w3n::kSlotBankFirst + n) idx = i;
+        if (idx < 0) list_.outline(x + 1, y + 1, cell - 4, cell - 4, kGrey);
+        else item(idx, x, y, Act::BankPick, idx);
+    }
+    // the bag slots, to the right: a bought one holds a bag, or stands empty
+    for (int i = 0; i < g.bankBagMax(); ++i) {
+        const int x = 6 + cols * cell + 12 + (i / 4) * cell, y = top + (i % 4) * cell, slot = w3n::UF::BANK_ITEM_END + i;
+        if (const w3n::InvItem* bag = bags[i]) {
+            const w3n::ItemInfo* info = g.itemInfo(bag->entry);
+            iconBox(x + 1, y + 1, cell - 4, itemIcon(g, bag->entry), g.itemName(bag->entry), qualityColor(info ? info->quality : 1));
+            if (bankBag_ == slot) list_.outline(x - 1, y - 1, cell, cell, kGold);
+            region(x - 1, y - 1, cell, cell, Act::BankBag, slot);
+        } else if (i < g.bankBagSlots()) {
+            list_.outline(x + 1, y + 1, cell - 4, cell - 4, kGold);
+        } else {
+            list_.rect(x + 1, y + 1, cell - 4, cell - 4, hudRgba(0, 0, 0, 120));
+        }
     }
     const int by = kTabY - 24;
     if (bankSel_ >= 0)
         btn(2, by, 100, 22, bankMode_ == 0 ? tr("To the bags", "В сумки") : tr("To the bank", "В банк"),
             bankMode_ == 0 ? Act::BankWithdraw : Act::BankDeposit, 0, Style::Primary, Font::Small);
-    if (g.bankBagSlots() < 6) btn(106, by, 104, 22, tr("Buy bag slot", "Купить ячейку"), Act::BankBuySlot, 0, Style::Normal, Font::Small);
+    if (g.bankBagSlots() < g.bankBagMax()) btn(106, by, 104, 22, tr("Buy bag slot", "Купить ячейку"), Act::BankBuySlot, 0, Style::Normal, Font::Small);
     pager(by, page_, pages);
 }
 
@@ -729,7 +794,7 @@ void GameUi::drawTaxi(w3n::GameSession& g, const Input& in) {
     const w3n::TaxiNode* here = g.taxiTable.node(t.current);
     struct Row { uint32_t id; std::string name; uint32_t cost; };
     std::vector<Row> rows;
-    for (uint32_t n = 1; n < 256; ++n) {
+    for (uint32_t n = 1; n <= w3n::TaxiWindow::kWords * 32; ++n) {
         if (!t.known(n) || n == t.current) continue;
         const w3n::TaxiNode* tn = g.taxiTable.node(n);
         if (tn && here && tn->map != here->map) continue;
@@ -767,6 +832,7 @@ void GameUi::drawMail(w3n::GameSession& g, const Input& in) {
     auto sender = [&](const w3n::MailEntry& m) {
         if (m.type == 0) { std::string n = g.playerName(m.sender, in.nowMs); return n.empty() ? std::string("...") : n; }
         if (m.type == 2) return std::string(tr("Auction house", "Аукцион"));
+        if (const std::string n = g.mailSenderName(m, in.nowMs); !n.empty()) return n;   // (3.3.5a: a creature's letter)
         return std::string(tr("Someone", "Отправитель"));
     };
     if (mailView_ == 2) {   // compose
@@ -791,7 +857,7 @@ void GameUi::drawMail(w3n::GameSession& g, const Input& in) {
         const w3n::MailEntry& m = mails[mailSel_];
         window(2, kTop + 2, kTouchW - 4, kContentH - 4, true);
         list_.textFit(10, kTop + 8, std::string(tr("From: ", "От: ")) + sender(m), kTouchW - 24, kGold);
-        list_.textFit(10, kTop + 20, m.subject, kTouchW - 24, kText, true, Font::Normal);
+        list_.textFit(10, kTop + 20, g.mailSubject(m), kTouchW - 24, kText, true, Font::Normal);
         int y = kTop + 38;
         const std::string* text = g.mailText(m.textId, m.id, in.nowMs);
         if (m.textId && !text) { list_.text(10, y, tr("(loading the text...)", "(загрузка текста...)"), kGrey); y += 12; }
@@ -833,7 +899,7 @@ void GameUi::drawMail(w3n::GameSession& g, const Input& in) {
         list_.rect(2, y, kTouchW - 4, rowH - 2, r % 2 ? kRowAlt : kRow);
         if (m.item) iconBox(4, y + 1, 21, itemIcon(g, m.item), g.itemName(m.item), kFrameDim);
         else { list_.rect(4, y + 1, 21, 21, m.read() ? kBgLight : hudRgba(90, 70, 30)); list_.textCentered(14, y + 5, "✉", kText); }
-        list_.textFit(30, y + 1, m.subject.empty() ? "..." : m.subject, 190, m.read() ? kText : kGold, false, Font::Normal);
+        list_.textFit(30, y + 1, m.subject.empty() ? std::string("...") : g.mailSubject(m), 190, m.read() ? kText : kGold, false, Font::Normal);
         list_.textFit(30, y + 13, sender(m), 150, kGrey, false);
         if (m.money) money(kTouchW - 6, y + 7, m.money, Font::Small);
         region(2, y, kTouchW - 4, rowH - 2, Act::MailPick, i);
@@ -929,7 +995,9 @@ void GameUi::drawAuction(w3n::GameSession& g, const Input& in) {
     const int py = kTop + 110;
     if (auctionSellItem_ >= 0 && auctionSellItem_ < (int)items.size()) {
         list_.textFit(6, py, g.itemName(items[auctionSellItem_].entry), 300, kGold);
-        static const char* kHours[3] = {"2h", "8h", "24h"};
+        static const char* kHoursOld[3] = {"2h", "8h", "24h"};
+        static const char* kHoursWotlk[3] = {"12h", "24h", "48h"};
+        const char* const* kHours = g.wotlk() ? kHoursWotlk : kHoursOld;
         btn(6, py + 14, 98, 20, std::string(tr("Bid ", "Ставка ")) + (auctionBid_ ? w3n::moneyText(auctionBid_) : "?"), Act::AuctionPrice, 0, Style::Toggle, Font::Small);
         btn(108, py + 14, 98, 20, std::string(tr("Buyout ", "Выкуп ")) + (auctionBuyout_ ? w3n::moneyText(auctionBuyout_) : "-"), Act::AuctionPrice, 1, Style::Toggle, Font::Small);
         btn(210, py + 14, 50, 20, kHours[auctionHours_], Act::AuctionPrice, 2, Style::Toggle, Font::Small);
@@ -1028,6 +1096,7 @@ void GameUi::drawPet(w3n::GameSession& g, const Input& in) {
         return;
     }
     const int by = kTabY - 28;
+    if (petTalView_ && g.petTree()) { drawPetTalents(g); return; }
     if (petFeedList_) {   // the food list
         std::vector<w3n::InvItem> food = g.petFoodCandidates();
         // 7.19: keep the guids of exactly this order: an item query that lands while the list is open can change it,
@@ -1085,6 +1154,10 @@ void GameUi::drawPet(w3n::GameSession& g, const Input& in) {
         Button& rb = buttons_.back();
         rb.dragKind = 3;
         rb.dragId = kCmds[i].id;
+    }
+    if (g.petTree()) {
+        snprintf(b, sizeof b, "%s (%u)", tr("Pet talents", "Таланты"), (unsigned)g.petTalentPoints());
+        btn(8, kTop + 130, 142, 17, b, Act::PetTalents, 1, g.petTalentPoints() ? Style::Primary : Style::Normal, Font::Small);
     }
     // ---- the pet's spells (right)
     list_.text(160, kTop + 36, tr("Pet spells", "Умения питомца"), kGold);

@@ -5,7 +5,7 @@ set -e
 N=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${OUT:-/tmp/w3d_net_pet}
 mkdir -p "$OUT"
-SRC="$N/client.cpp $N/crypto.cpp $N/socket.cpp $N/inflate.cpp $N/movement.cpp $N/objects.cpp $N/transport.cpp $N/game.cpp $N/game_social.cpp $N/game_spells.cpp $N/game_items.cpp $N/game_life.cpp $N/result_text.cpp $N/factions.cpp $N/game_factions.cpp $N/game_vendor.cpp $N/game_quests.cpp $N/game_group.cpp $N/game_pet.cpp $N/game_friends.cpp $N/game_services.cpp $N/game_mail.cpp $N/game_auction.cpp $N/game_trade.cpp $N/game_water.cpp $N/tables.cpp"
+SRC="$N/client.cpp $N/crypto.cpp $N/socket.cpp $N/inflate.cpp $N/movement.cpp $N/objects.cpp $N/transport.cpp $N/game.cpp $N/game_social.cpp $N/game_spells.cpp  $N/game_wotlk.cpp $N/game_items.cpp $N/game_life.cpp $N/result_text.cpp $N/factions.cpp $N/game_factions.cpp $N/game_vendor.cpp $N/game_quests.cpp $N/game_group.cpp $N/game_pet.cpp $N/game_friends.cpp $N/game_services.cpp $N/game_mail.cpp $N/game_auction.cpp $N/game_trade.cpp $N/game_water.cpp $N/game_vehicle.cpp $N/game_gems.cpp $N/game_features.cpp $N/game_battlegrounds.cpp $N/game_rp.cpp $N/game_raid.cpp $N/game_extras.cpp $N/game_gbank.cpp $N/game_arena.cpp $N/game_calendar.cpp $N/game_style.cpp $N/tables.cpp"
 g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I"$N" "$N/tests/pet_test.cpp" $SRC -o "$OUT/pet_test"
 "$OUT/pet_test"
 g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I"$N" "$N/tests/subtitle_test.cpp" $SRC -o "$OUT/subtitle_test"

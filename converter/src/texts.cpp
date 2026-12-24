@@ -8,6 +8,7 @@
 #include "conv.h"
 #include "../../common/w3d_transport_periods.h"
 
+#include <set>
 #include <algorithm>
 #include <cctype>
 #include <set>
@@ -42,16 +43,29 @@ bool exportTalents(const DataDir& data, const std::string& path, bool verbose) {
     size_t nb = 0, nt = 0;
     for (uint32_t r = 0; r < tabs.records; ++r) {
         if (!tabs.u32(r, 0)) continue;
-        out += "B\t" + std::to_string(tabs.u32(r, 0)) + "\t" + std::to_string(tabs.u32(r, 12)) + "\t" + std::to_string(tabs.u32(r, 14)) +
+        out += "B\t" + std::to_string(tabs.u32(r, 0)) + "\t" + std::to_string(tabs.u32(r, tabs.wotlk ? 20 : 12)) + "\t" + std::to_string(tabs.u32(r, tabs.wotlk ? 22 : 14)) +
                "\t" + firstLocale(tabs, r, 1, 9) + "\n";
         ++nb;
     }
     for (uint32_t r = 0; r < tal.records; ++r) {
         if (!tal.u32(r, 0)) continue;
         out += "T";
-        for (uint32_t c : {0u, 1u, 2u, 3u, 9u, 12u, 4u, 5u, 6u, 7u, 8u}) out += "\t" + std::to_string(tal.u32(r, c));
+        // 3.3.5a: nine rank columns (4-12), so the required talent and its rank are at 13 and 16
+        const bool wl = tabs.wotlk;
+        for (uint32_t c : {0u, 1u, 2u, 3u, wl ? 13u : 9u, wl ? 16u : 12u, 4u, 5u, 6u, 7u, 8u}) out += "\t" + std::to_string(tal.u32(r, c));
         out += "\n";
         ++nt;
+    }
+    // 3.3.5a hunter pets: "P tree petTalentTypes" and "F family petTalentType" (CreatureFamily.dbc field 8)
+    if (tabs.wotlk && tabs.fields >= 24) {
+        for (uint32_t r = 0; r < tabs.records; ++r)
+            if (tabs.u32(r, 0) && tabs.u32(r, 21)) out += "P\t" + std::to_string(tabs.u32(r, 0)) + "\t" + std::to_string(tabs.u32(r, 21)) + "\n";
+        DbcTable fam;
+        if (fam.load(data, "CreatureFamily.dbc") && fam.fields >= 28)
+            for (uint32_t r = 0; r < fam.records; ++r) {
+                const int32_t type = (int32_t)fam.u32(r, 8);
+                if (fam.u32(r, 0) && type >= 0) out += "F\t" + std::to_string(fam.u32(r, 0)) + "\t" + std::to_string(type) + "\n";
+            }
     }
     if (!writeText(path, out)) return false;
     std::printf("  talents: %zu trees, %zu talents written to %s\n", nb, nt, path.c_str());
@@ -62,6 +76,66 @@ bool exportTalents(const DataDir& data, const std::string& path, bool verbose) {
 // skills.txt: "S id category name description" per SkillLine.dbc row (1.12: ID 0, CategoryID 1, SkillCostsID 2, DisplayName[8] 3-10,
 // flags 11, Description[8] 12-19, flags 20, SpellIcon 21). Categories: 5 attributes, 6 weapon, 7 class, 8 armor, 9 secondary
 // professions, 10 languages, 11 professions, 12 not shown (-1: also not shown).
+bool exportSkills(const DataDir& data, const std::string& path, bool verbose);
+
+// 3.3.5a barber shop (barber.txt): "B id type race sex data name" per BarberShopStyle.dbc row (type 0 hair, 2 facial hair,
+// 3 skin), "H race sex colours..." the hair colours CharSections.dbc has, "C level cost" from GtBarberShopCostBase.dbc.
+bool exportBarber(const DataDir& data, const std::string& path, bool verbose) {
+    DbcTable styles, sections, cost;
+    if (!styles.load(data, "BarberShopStyle.dbc") || styles.fields != 40) return false;   // not a 3.3.5a client
+    std::string out = "# wow3ds barber: B id type race sex data name | H race sex colours | C level cost\n";
+    size_t n = 0;
+    for (uint32_t r = 0; r < styles.records; ++r) {
+        if (!styles.u32(r, 0)) continue;
+        out += "B";
+        for (uint32_t c : {0u, 1u, 37u, 38u, 39u}) out += "\t" + std::to_string(styles.u32(r, c));
+        out += "\t" + firstLocale(styles, r, 2, 18) + "\n";
+        ++n;
+    }
+    // CharSections (3.3.5a): 1 race, 2 sex, 3 base section (3 = hair), 4-6 textures, 7 flags, 8 variation, 9 colour.
+    // Flags 0x4 marks the death knights' own rows.
+    if (sections.load(data, "CharSections.dbc") && sections.fields >= 10) {
+        std::set<std::pair<uint32_t, uint32_t>> colours;   // race * 2 + sex, colour
+        for (uint32_t r = 0; r < sections.records; ++r)
+            if (sections.u32(r, 3) == 3 && !(sections.u32(r, 7) & 0x4))
+                colours.insert({sections.u32(r, 1) * 2 + sections.u32(r, 2), sections.u32(r, 9)});
+        uint32_t last = 0xFFFFFFFFu;
+        for (const auto& c : colours) {
+            if (c.first != last) {
+                if (last != 0xFFFFFFFFu) out += "\n";
+                out += "H\t" + std::to_string(c.first / 2) + "\t" + std::to_string(c.first & 1);
+                last = c.first;
+            }
+            out += "\t" + std::to_string(c.second);
+        }
+        if (last != 0xFFFFFFFFu) out += "\n";
+    }
+    if (cost.load(data, "GtBarberShopCostBase.dbc") && cost.fields == 1)
+        for (uint32_t r = 0; r < cost.records && r < 100; ++r) out += "C\t" + std::to_string(r + 1) + "\t" + std::to_string(cost.f32(r, 0)) + "\n";
+    if (!writeText(path, out)) return false;
+    std::printf("  barber: %zu styles written to %s\n", n, path.c_str());
+    (void)verbose;
+    return true;
+}
+
+// 3.3.5a titles (titles.txt): "T id bit male female" per CharTitles.dbc row (2-17 male, 19-34 female, 36 the bit).
+bool exportTitles(const DataDir& data, const std::string& path, bool verbose) {
+    DbcTable t;
+    if (!t.load(data, "CharTitles.dbc") || t.fields != 37) return false;
+    std::string out = "# wow3ds titles: T id bit male female\n";
+    size_t n = 0;
+    for (uint32_t r = 0; r < t.records; ++r) {
+        if (!t.u32(r, 0)) continue;
+        out += "T\t" + std::to_string(t.u32(r, 0)) + "\t" + std::to_string(t.u32(r, 36)) + "\t" + firstLocale(t, r, 2, 18) + "\t" +
+               firstLocale(t, r, 19, 35) + "\n";
+        ++n;
+    }
+    if (!writeText(path, out)) return false;
+    std::printf("  titles: %zu written to %s\n", n, path.c_str());
+    (void)verbose;
+    return true;
+}
+
 bool exportSkills(const DataDir& data, const std::string& path, bool verbose) {
     DbcTable t;
     if (!t.load(data, "SkillLine.dbc") || t.fields < 13) {
@@ -75,7 +149,7 @@ bool exportSkills(const DataDir& data, const std::string& path, bool verbose) {
         std::string name = firstLocale(t, r, 3, 11);
         if (name.empty()) continue;
         out += "S\t" + std::to_string(t.u32(r, 0)) + "\t" + std::to_string((int32_t)t.u32(r, 1)) + "\t" + name + "\t" +
-               firstLocale(t, r, 12, 20) + "\n";
+               firstLocale(t, r, t.wotlk ? 20 : 12, t.wotlk ? 28 : 20) + "\n";
         ++n;
     }
     if (!writeText(path, out)) return false;
@@ -111,6 +185,29 @@ bool exportEnchants(const DataDir& data, const std::string& path, bool verbose) 
         if (name.empty()) continue;
         out += "@enchant\t" + std::to_string(id) + "\t" + name + "\n";
         ++n;
+    }
+    // 3.3.5a gems and glyphs
+    if (t.fields == 38) {
+        DbcTable gem, gp, spell;
+        if (gem.load(data, "GemProperties.dbc") && gem.fields >= 5)
+            for (uint32_t r = 0; r < gem.records; ++r)
+                if (gem.u32(r, 0) && gem.u32(r, 1)) out += "@gem\t" + std::to_string(gem.u32(r, 0)) + "\t" + std::to_string(gem.u32(r, 1)) + "\n";
+        std::set<uint32_t> glyphs;
+        if (gp.load(data, "GlyphProperties.dbc") && gp.fields >= 3)
+            for (uint32_t r = 0; r < gp.records; ++r) {
+                const uint32_t id = gp.u32(r, 0), sp = gp.u32(r, 1);
+                if (!id || !sp) continue;
+                glyphs.insert(id);
+                out += "@glyph\t" + std::to_string(id) + "\t" + std::to_string(sp) + "\t" + std::to_string(gp.u32(r, 2) & 1) + "\n";
+            }
+        // the glyph items' spells: effect 74 (71..73) puts in the glyph of its misc value (110..112)
+        if (spell.load(data, "Spell.dbc") && spell.fields == 234)
+            for (uint32_t r = 0; r < spell.records; ++r)
+                for (int k = 0; k < 3; ++k)
+                    if (spell.u32(r, 71 + k) == 74 && glyphs.count(spell.u32(r, 110 + k))) {
+                        out += "@glyphitem\t" + std::to_string(spell.u32(r, 0)) + "\t" + std::to_string(spell.u32(r, 110 + k)) + "\n";
+                        break;
+                    }
     }
     // append to spells.txt (SpellNames::load reads both the names and the @enchant lines)
     FILE* f = std::fopen(path.c_str(), "ab");
@@ -148,7 +245,7 @@ bool exportRecipes(const DataDir& data, const std::string& path, bool verbose) {
         for (uint32_t r = 0; r < line.records; ++r) category[line.u32(r, 0)] = (int32_t)line.u32(r, 1);
     std::unordered_map<uint32_t, uint32_t> rowOf;
     for (uint32_t r = 0; r < spell.records; ++r) rowOf[spell.u32(r, 0)] = r;
-    const uint32_t N = (uint32_t)nameCol;
+    const SpellCols col = spellCols(spell, nameCol);
     std::string out = "# wow3ds recipes: R skill spell minRank low high kind item count tools reagents class:subMask:invMask\n";
     size_t n = 0;
     auto list = [&](uint32_t row, uint32_t itemCol, uint32_t countCol, int cnt, bool counts) {
@@ -171,11 +268,11 @@ bool exportRecipes(const DataDir& data, const std::string& path, bool verbose) {
         int kind = -1;
         uint32_t item = 0, count = 1;
         for (uint32_t k = 0; k < 3; ++k) {
-            const uint32_t eff = spell.u32(row, N - 59 + k);
+            const uint32_t eff = spell.u32(row, col.effect + k);
             if (eff == 24 && kind < 0) {
                 kind = 0;
-                item = spell.u32(row, N - 17 + k);
-                const int32_t base = (int32_t)spell.u32(row, N - 44 + k);
+                item = spell.u32(row, col.itemType + k);
+                const int32_t base = (int32_t)spell.u32(row, col.basePoints + k);
                 count = (uint32_t)std::max<int32_t>(1, base + 1);
             } else if (eff == 53 && kind < 0) {
                 kind = 1;
@@ -186,8 +283,8 @@ bool exportRecipes(const DataDir& data, const std::string& path, bool verbose) {
         std::snprintf(head, sizeof head, "R\t%u\t%u\t%u\t%u\t%u\t%d\t%u\t%u\t", skill, id, sla.u32(r, 7), sla.u32(r, 11), sla.u32(r, 10), kind,
                       item, count);
         char req[64];
-        std::snprintf(req, sizeof req, "\t%d:%u:%u", (int32_t)spell.u32(row, N - 62), spell.u32(row, N - 61), spell.u32(row, N - 60));
-        out += std::string(head) + list(row, N - 80, 0, 2, false) + "\t" + list(row, N - 78, N - 70, 8, true) + req + "\n";
+        std::snprintf(req, sizeof req, "\t%d:%u:%u", (int32_t)spell.u32(row, col.equipClass), spell.u32(row, col.equipSub), spell.u32(row, col.equipInv));
+        out += std::string(head) + list(row, col.totem, 0, 2, false) + "\t" + list(row, col.reagent, col.reagentCount, 8, true) + req + "\n";
         ++n;
     }
     if (!writeText(path, out)) return false;
@@ -336,7 +433,8 @@ bool exportLocks(const DataDir& data, const std::string& path, bool verbose) {
     if (spell.load(data, "Spell.dbc")) {
         int nameCol = spellNameColumn(spell);
         if (nameCol < 0) nameCol = 120;
-        const uint32_t effCol = (uint32_t)nameCol - 59, miscCol = (uint32_t)nameCol - 14;
+        const SpellCols col = spellCols(spell, nameCol);
+        const uint32_t effCol = col.effect, miscCol = col.misc;
         for (uint32_t r = 0; r < spell.records; ++r)
             for (uint32_t k = 0; k < 3; ++k)
                 if (spell.u32(r, effCol + k) == 33) {
@@ -347,6 +445,56 @@ bool exportLocks(const DataDir& data, const std::string& path, bool verbose) {
     }
     if (!writeText(path, out)) return false;
     std::printf("  locks: %zu locks, %zu opening spells written to %s\n", nl, ns, path.c_str());
+    (void)verbose;
+    return true;
+}
+
+// 3.3.5a. achievements.txt: "C id parent order name" (Achievement_Category), "A id category faction order points flags
+// name description" (Achievement; faction -1 both, 0 Horde, 1 Alliance), "K id achievement quantity flags order name"
+// (Achievement_Criteria). dungeons.txt: "D id type expansion minLevel maxLevel difficulty name" (LFGDungeons).
+// The fields are tab separated; the strings are the client language's column.
+static std::string localeText(const DbcTable& t, uint32_t r, uint32_t first) {
+    for (uint32_t k = 0; k < 16; ++k) {
+        std::string s = t.str(r, first + k);
+        if (s.empty()) continue;
+        for (char& c : s)
+            if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+        return s;
+    }
+    return std::string();
+}
+
+bool exportAchievements(const DataDir& data, const std::string& path, bool verbose) {
+    DbcTable cat, ach, crit;
+    if (!ach.load(data, "Achievement.dbc") || ach.fields != 62 || !cat.load(data, "Achievement_Category.dbc") || cat.fields < 20 ||
+        !crit.load(data, "Achievement_Criteria.dbc") || crit.fields != 31)
+        return false;   // (a 1.12 client has none)
+    std::string out = "# wow3ds achievements: C id parent order name | A id cat faction order points flags name desc | K id ach qty flags order name\n";
+    auto n = [](uint32_t v) { return std::to_string((int32_t)v); };
+    for (uint32_t r = 0; r < cat.records; ++r)
+        out += "C\t" + n(cat.u32(r, 0)) + "\t" + n(cat.u32(r, 1)) + "\t" + n(cat.u32(r, 19)) + "\t" + localeText(cat, r, 2) + "\n";
+    for (uint32_t r = 0; r < ach.records; ++r)
+        out += "A\t" + n(ach.u32(r, 0)) + "\t" + n(ach.u32(r, 38)) + "\t" + n(ach.u32(r, 1)) + "\t" + n(ach.u32(r, 40)) + "\t" +
+               n(ach.u32(r, 39)) + "\t" + n(ach.u32(r, 41)) + "\t" + localeText(ach, r, 4) + "\t" + localeText(ach, r, 21) + "\n";
+    for (uint32_t r = 0; r < crit.records; ++r)
+        out += "K\t" + n(crit.u32(r, 0)) + "\t" + n(crit.u32(r, 1)) + "\t" + n(crit.u32(r, 4)) + "\t" + n(crit.u32(r, 26)) + "\t" +
+               n(crit.u32(r, 30)) + "\t" + localeText(crit, r, 9) + "\n";
+    if (!writeText(path, out)) return false;
+    std::printf("  achievements: %u achievements, %u criteria written to %s\n", ach.records, crit.records, path.c_str());
+    (void)verbose;
+    return true;
+}
+
+bool exportDungeons(const DataDir& data, const std::string& path, bool verbose) {
+    DbcTable d;
+    if (!d.load(data, "LFGDungeons.dbc") || d.fields < 32) return false;
+    std::string out = "# wow3ds dungeon finder: D id type expansion minLevel maxLevel difficulty name\n";
+    auto n = [](uint32_t v) { return std::to_string((int32_t)v); };
+    for (uint32_t r = 0; r < d.records; ++r)
+        out += "D\t" + n(d.u32(r, 0)) + "\t" + n(d.u32(r, 26)) + "\t" + n(d.u32(r, 29)) + "\t" + n(d.u32(r, 18)) + "\t" +
+               n(d.u32(r, 19)) + "\t" + n(d.u32(r, 24)) + "\t" + localeText(d, r, 1) + "\n";
+    if (!writeText(path, out)) return false;
+    std::printf("  dungeons: %u dungeon finder entries written to %s\n", d.records, path.c_str());
     (void)verbose;
     return true;
 }
@@ -430,8 +578,8 @@ bool exportGlueTexts(const DataDir& data, const std::string& path, bool verbose)
     }
     // ---- CharStartOutfit.dbc: ID, race/class/sex/outfit bytes, ItemID[N], DisplayItemID[N], InventoryType[N]
     DbcTable so;
-    if (so.load(data, "CharStartOutfit.dbc") && so.fields >= 8 && (so.fields - 2) % 3 == 0) {
-        const uint32_t n = (so.fields - 2) / 3;
+    if (so.load(data, "CharStartOutfit.dbc") && so.fields >= 8 && (so.recSize / 4 - 2) % 3 == 0) {
+        const uint32_t n = (so.recSize / 4 - 2) / 3;   // 3.3.5a: 77 "fields", four of them bytes of one word
         for (uint32_t r = 0; r < so.records; ++r) {
             const uint32_t rcs = so.u32(r, 1);
             const uint32_t race = rcs & 0xFF, cls = (rcs >> 8) & 0xFF, sex = (rcs >> 16) & 0xFF;
@@ -470,9 +618,13 @@ bool exportGlueTexts(const DataDir& data, const std::string& path, bool verbose)
             }
             if (starts && names.size() > bestCount) { bestCount = (uint32_t)names.size(); best = c; }
         }
+        // 3.3.5a (36 fields): the name is at column 11 with 16 language columns. The search above would take a translated
+        // client's own column for the English one.
+        const bool wotlk = at.fields == 36;
+        if (wotlk) best = 11;
         if (best)
             for (uint32_t r = 0; r < at.records; ++r) {
-                std::string v = clean(at.loc(r, best, 8));   // 7.14: best is the English column; +locale inside loc()
+                std::string v = clean(at.loc(r, best, wotlk ? 16 : 8));   // 7.14: best is the English column; +locale inside loc()
                 if (v.empty()) continue;
                 out += "Z\t" + std::to_string(at.u32(r, 0)) + "\t" + v + "\t" + std::to_string(at.u32(r, 2)) + "\n";   // + the parent zone (0 = a zone)
                 ++nz;

@@ -78,11 +78,24 @@ struct SrpResult {
 bool srpCompute(const std::string& account, const std::string& password, const Bytes& B, const Bytes& g,
                 const Bytes& N, const Bytes& salt, const Bytes& a, SrpResult& out);
 
+// ------------------------------------------------------------------ HMAC-SHA1, ARC4
+Bytes hmacSha1(const Bytes& key, const Bytes& data);
+class Arc4 {
+public:
+    void init(const Bytes& key);
+    void process(uint8_t* d, size_t n);
+private:
+    uint8_t s_[256] = {};
+    uint8_t i_ = 0, j_ = 0;
+};
+
 // ------------------------------------------------------------------ header cipher
-// Vanilla 1.12: header bytes only, keyed with the raw 40-byte session key.
+// Header bytes only. Vanilla 1.12 is keyed with the raw 40-byte session key; 3.3.5a uses ARC4 (initWotlk).
 class HeaderCipher {
 public:
-    void init(const Bytes& key) { key_ = key; si_ = sp_ = ri_ = rp_ = 0; on_ = !key.empty(); }
+    void init(const Bytes& key) { key_ = key; si_ = sp_ = ri_ = rp_ = 0; wotlk_ = false; on_ = !key.empty(); }
+    // 3.3.5a: two ARC4-drop1024 streams keyed with HMAC-SHA1(fixed seed, session key).
+    void initWotlk(const Bytes& sessionKey);
     bool enabled() const { return on_; }
     void encrypt(uint8_t* d, size_t n);
     void decrypt(uint8_t* d, size_t n);
@@ -91,6 +104,8 @@ private:
     size_t si_ = 0, ri_ = 0;
     uint8_t sp_ = 0, rp_ = 0;
     bool on_ = false;
+    bool wotlk_ = false;
+    Arc4 send_, recv_;
 };
 
 // ------------------------------------------------------------------ misc

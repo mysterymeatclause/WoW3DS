@@ -37,8 +37,9 @@ static inline W3dLook w3d_look_from_fields(uint32_t unitBytes0, uint32_t playerB
 }
 
 typedef struct {
-    uint32_t layers[7];   // CIMG ids in drawing order: base, pelvis, torso, face lower, face upper,
-                          // facial hair lower, facial hair upper (0 = none)
+    uint32_t layers[9];   // CIMG ids in drawing order: base, pelvis, torso, face lower, face upper,
+                          // facial hair lower, facial hair upper,
+                          // scalp hair lower, scalp hair upper (0 = none)
     uint32_t hairTex;     // TEX id (0 = none)
     uint16_t scalp, f100, f200, f300;   // geoset choices for w3d_humanoid_geosets
     int exactFace, haveSkin, haveHair;
@@ -67,6 +68,7 @@ static inline void w3d_char_resolve(const uint8_t* chrs, const W3dLook* look, W3
     memset(r, 0, sizeof *r);
     const W3dCharSection *skin = 0, *skinAny = 0, *face = 0, *faceAlt = 0, *hair = 0, *hairStyleAny = 0, *hairAny = 0;
     const W3dCharSection *under = 0, *underAny = 0, *facial = 0, *facialAnyColor = 0;
+    const W3dCharSection *scalp = 0, *scalpStyleAny = 0;
     for (uint32_t i = 0; i < h->sectionCount; ++i) {
         const W3dCharSection* s = &sec[i];
         switch (s->kind) {
@@ -83,6 +85,10 @@ static inline void w3d_char_resolve(const uint8_t* chrs, const W3dLook* look, W3
                 if (!hairAny) hairAny = s;
                 if (!hairStyleAny && s->variation == look->hairStyle) hairStyleAny = s;
                 if (!hair && s->variation == look->hairStyle && s->color == look->hairColor) hair = s;
+                break;
+            case W3D_CSEC_SCALP:
+                if (!scalpStyleAny && s->variation == look->hairStyle) scalpStyleAny = s;
+                if (!scalp && s->variation == look->hairStyle && s->color == look->hairColor) scalp = s;
                 break;
             case W3D_CSEC_UNDERWEAR:
                 if (!underAny) underAny = s;
@@ -107,6 +113,8 @@ static inline void w3d_char_resolve(const uint8_t* chrs, const W3dLook* look, W3
     if (face) { r->layers[3] = face->img[0]; r->layers[4] = face->img[1]; }
     if (facial) { r->layers[5] = facial->img[0]; r->layers[6] = facial->img[1]; }
     if (hair) r->hairTex = hair->img[0];
+    if (!scalp) scalp = scalpStyleAny;
+    if (scalp) { r->layers[7] = scalp->img[0]; r->layers[8] = scalp->img[1]; }
     r->scalp = 1;
     r->f100 = r->f200 = r->f300 = 0;   // no style row: no facial hair geometry (WoWee bareCharacterGeosets)
     for (uint32_t i = 0; i < h->styleCount; ++i) {

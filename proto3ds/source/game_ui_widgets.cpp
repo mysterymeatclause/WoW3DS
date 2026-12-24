@@ -344,6 +344,9 @@ std::string GameUi::panelTitle(w3n::GameSession& g, Panel p) const {
         case Panel::Binder: return npcName(g.binderConfirm, tr("Innkeeper", "Хозяин таверны"));
         case Panel::Book: return g.book.title.empty() ? std::string(tr("Reading", "Чтение")) : g.book.title;
         case Panel::Bank: return tr("Bank", "Банк");
+        case Panel::GuildBank: return tr("Guild bank", "Банк гильдии");
+        case Panel::Calendar: return tr("Calendar", "Календарь");
+        case Panel::Barber: return tr("Barber shop", "Парикмахерская");
         case Panel::Taxi: return tr("Flight master", "Распорядитель полётов");
         case Panel::Mail: return tr("Mailbox", "Почтовый ящик");
         case Panel::Auction: return tr("Auction house", "Аукцион");
@@ -353,8 +356,12 @@ std::string GameUi::panelTitle(w3n::GameSession& g, Panel p) const {
         case Panel::Buffs: return tr("Buffs and debuffs", "Эффекты");
         case Panel::Roll: return g.lootRolls.size() > 1 ? std::string(tr("Loot roll ", "Розыгрыш добычи ")) + "1/" + std::to_string(g.lootRolls.size())
                                                         : std::string(tr("Loot roll", "Розыгрыш добычи"));
-        case Panel::Invite: return g.duel.challenged || g.duel.asked ? tr("Duel", "Дуэль") : !g.groupInviteFrom.empty() ? tr("Group invitation", "Приглашение в группу") : tr("Guild invitation", "Приглашение в гильдию");
+        case Panel::Invite: return g.duel.challenged || g.duel.asked ? tr("Duel", "Дуэль") : !g.groupInviteFrom.empty() ? tr("Group invitation", "Приглашение в группу")
+                                    : !g.guildInviteFrom.empty() ? tr("Guild invitation", "Приглашение в гильдию") : !g.arenaInviteFrom.empty() ? tr("Arena team", "Команда арены") : g.summon.active ? tr("Summon", "Призыв") : tr("Ready check", "Проверка готовности");
         case Panel::Menu: return tr("Menu", "Меню");
+        case Panel::Roleplay: return tr("Roleplay", "Ролевая игра");
+        case Panel::Prompt: return bgAsks(g) && !(g.lfg.answerProposal || g.lfg.answerRoles || (g.lfg.boot.inProgress && !g.lfg.boot.voted))
+                                    ? tr("Battleground", "Поле боя") : tr("Dungeon finder", "Поиск подземелий");
         case Panel::Confirm: return tr("Are you sure?", "Вы уверены?");
         case Panel::Context: return npcName(g.target(), tr("Target", "Цель"));
         case Panel::Inspect: return npcName(inspect_, tr("Inspect", "Осмотр"));
@@ -367,7 +374,7 @@ std::string GameUi::panelTitle(w3n::GameSession& g, Panel p) const {
         case Tab::Combat: return tr("Combat", "Бой");
         case Tab::Map: return tr("Map", "Карта");
         case Tab::Bags: case Tab::Gear: return subBags_ ? tr("Equipment", "Экипировка") : tr("Bags", "Сумки");
-        case Tab::Spells: return subSpells_ == 3 ? tr("Crafting", "Ремёсла") : subSpells_ == 2 ? tr("Skills", "Навыки") : subSpells_ ? tr("Talents", "Таланты") : tr("Spellbook", "Книга заклинаний");
+        case Tab::Spells: return subSpells_ == 4 ? tr("Glyphs", "Символы") : subSpells_ == 3 ? tr("Crafting", "Ремёсла") : subSpells_ == 2 ? tr("Skills", "Навыки") : subSpells_ ? tr("Talents", "Таланты") : tr("Spellbook", "Книга заклинаний");
         case Tab::Quests: return tr("Quest log", "Журнал заданий");
         case Tab::Chat: return tr("Chat", "Чат");
         case Tab::Social: return tr("Social", "Общение");
@@ -378,6 +385,9 @@ std::string GameUi::panelTitle(w3n::GameSession& g, Panel p) const {
 
 void GameUi::drawPanel(w3n::GameSession& g, const Input& in) {
     const Panel p = panel(g);
+    if (p != Panel::Context) markPick_ = false;
+    if (p != Panel::Loot) lootGive_ = -1;
+    if (p != Panel::Inspect) inspectAch_ = false;
     switch (p) {
         case Panel::Death: drawDeath(g, in); break;
         case Panel::Loot: drawLoot(g); break;
@@ -392,6 +402,9 @@ void GameUi::drawPanel(w3n::GameSession& g, const Input& in) {
         case Panel::Confirm: drawConfirm(); break;
         case Panel::Book: drawBook(g, in); break;   // WoWVita
         case Panel::Bank: drawBank(g, in); break;
+        case Panel::GuildBank: drawGuildBank(g, in); break;
+        case Panel::Calendar: drawCalendar(g, in); break;
+        case Panel::Barber: drawBarber(g); break;
         case Panel::Taxi: drawTaxi(g, in); break;
         case Panel::Mail: drawMail(g, in); break;
         case Panel::Auction: drawAuction(g, in); break;
@@ -413,10 +426,13 @@ void GameUi::drawPanel(w3n::GameSession& g, const Input& in) {
                 break;
             }
             const bool group = !g.groupInviteFrom.empty();
-            std::string who = group ? g.groupInviteFrom : g.guildInviteFrom;
+            const bool arena = !group && g.guildInviteFrom.empty() && !g.arenaInviteFrom.empty();
+            if (!group && g.guildInviteFrom.empty() && !arena) { drawAsk(g, in); break; }
+            std::string who = group ? g.groupInviteFrom : arena ? g.arenaInviteFrom : g.guildInviteFrom;
             list_.textCentered(kTouchW / 2, kTop + 48, who, kGold, true, Font::Large);
             list_.textCentered(kTouchW / 2, kTop + 72,
                                group ? tr("invites you to a group.", "приглашает вас в группу.")
+                                     : arena ? std::string(tr("invites you to the arena team ", "зовёт вас в команду ")) + g.arenaInviteName
                                      : std::string(tr("invites you to the guild ", "приглашает вас в гильдию ")) + g.guildInviteName,
                                kText, true, Font::Normal);
             btn(36, kTop + 100, 116, 28, std::string(tr("Accept", "Принять")) + (n3 ? " (Y)" : " (A)"), Act::InviteYes, 0, Style::Primary);
@@ -431,6 +447,8 @@ void GameUi::drawPanel(w3n::GameSession& g, const Input& in) {
             btn(168, kTop + 100, 116, 28, tr("No", "Нет"), Act::BinderNo, 0, Style::Normal);
             break;
         case Panel::Menu: drawMenu(g); break;
+        case Panel::Roleplay: drawRoleplay(g, in); break;
+        case Panel::Prompt: drawPrompt(g, in); break;
         case Panel::Context: drawContext(g); break;
         case Panel::Inspect: drawInspect(g); break;
         case Panel::Keyboard: drawKeyboard(g, in); break;
@@ -441,8 +459,8 @@ void GameUi::drawPanel(w3n::GameSession& g, const Input& in) {
                 case Tab::Combat: drawCombat(g, in); break;
                 case Tab::Map: drawMap(g, in); break;
                 case Tab::Chat: drawChat(g, in); break;
-                case Tab::Bags: case Tab::Gear: if (subBags_) drawPaperDoll(g, in); else drawItems(g, in); break;
-                case Tab::Spells: if (subSpells_ == 3) drawCraft(g, in); else if (subSpells_ == 2) drawSkills(g, in); else if (subSpells_) drawTalents(g, in); else drawSpells(g, in); break;
+                case Tab::Bags: case Tab::Gear: if (gemItem_) drawSockets(g, in); else if (subBags_) drawPaperDoll(g, in); else drawItems(g, in); break;
+                case Tab::Spells: if (subSpells_ == 4) drawGlyphs(g, in); else if (subSpells_ == 3) drawCraft(g, in); else if (subSpells_ == 2) drawSkills(g, in); else if (subSpells_) drawTalents(g, in); else drawSpells(g, in); break;
                 case Tab::Quests: drawQuestLog(g, in); break;
                 case Tab::Social: drawSocial(g, in); break;
                 case Tab::Settings: drawSettings(in); break;
@@ -465,6 +483,15 @@ bool GameUi::draw(w3n::GameSession& g, const Input& in, float fps, uint32_t late
     buttons_.clear();
     pickerCells_.clear();
     gameSess_ = &g;
+    if (g.bg.endCount != bgSeenEnd_) {   // a battleground just finished: show its scoreboard
+        bgSeenEnd_ = g.bg.endCount;
+        if (g.bg.endCount) {
+            setTab(Tab::Social);
+            subSocial_ = 5;
+            bgBoard_ = true;
+            page_ = 0;
+        }
+    }
     for (int w = 0; w < 2; ++w) {   // 6.95: the weapons in hand (slot 15 main hand, 17 ranged)
         weaponIcon_[w] = ui::Image();
         for (const w3n::InvItem& it : g.inventory())

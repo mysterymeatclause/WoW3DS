@@ -162,6 +162,7 @@ void sortUnique(std::vector<uint8_t>& v) {
 }  // namespace
 
 bool g_turtle = false;
+bool g_wotlk = false;
 std::vector<RaceInfo>& turtleRaces() {
     static std::vector<RaceInfo> v;
     if (v.empty()) {
@@ -193,13 +194,76 @@ std::vector<RaceInfo>& turtleRaces() {
     }
     return v;
 }
+// 3.3.5a: Blood Elf (10) and Draenei (11), the Death Knight, and the race / class pairs of that client.
+const std::vector<RaceInfo>& wotlkRaces() {
+    static std::vector<RaceInfo> v;
+    if (v.empty()) {
+        std::vector<RaceInfo> a, h;
+        for (const RaceInfo& r : kRaces) {
+            RaceInfo x = r;
+            switch (x.id) {
+                case 1: x.classMask = C(1) | C(2) | C(4) | C(5) | C(6) | C(8) | C(9); break;
+                case 2: x.classMask = C(1) | C(3) | C(4) | C(6) | C(7) | C(9); break;
+                case 3: x.classMask = C(1) | C(2) | C(3) | C(4) | C(5) | C(6); break;
+                case 4: x.classMask = C(1) | C(3) | C(4) | C(5) | C(6) | C(11); break;
+                case 5: x.classMask = C(1) | C(4) | C(5) | C(6) | C(8) | C(9); break;
+                case 6: x.classMask = C(1) | C(3) | C(6) | C(7) | C(11); break;
+                case 7: x.classMask = C(1) | C(4) | C(6) | C(8) | C(9); break;
+                case 8: x.classMask = C(1) | C(3) | C(4) | C(5) | C(6) | C(7) | C(8); break;
+            }
+            (x.faction == Faction::Alliance ? a : h).push_back(x);
+        }
+        a.push_back({11, "DRAENEI", "Draenei", "Дреней", Faction::Alliance,
+                     (uint16_t)(C(1) | C(2) | C(3) | C(5) | C(6) | C(7) | C(8)), {2.40f, 2.20f},
+                     "The draenei fled their broken homeworld and crashed on Azeroth aboard the Exodar. Devoted to the Light, "
+                     "they joined the Alliance to fight the Burning Legion.",
+                     "Дренеи бежали из разрушенного мира и потерпели крушение в Азероте на борту Экзодара. Преданные Свету, они "
+                     "вступили в Альянс, чтобы сражаться с Пылающим Легионом.",
+                     "Gift of the Naaru: heal over time\nHeroic Presence: +1% to hit for the group\nShadow Resistance\n"
+                     "Gemcutting: +5 Jewelcrafting",
+                     "Дар наару: постепенное исцеление\nГероическое присутствие: +1% к меткости группы\nСопротивление тьме\n"
+                     "Огранка: +5 к ювелирному делу"});
+        h.push_back({10, "BLOODELF", "Blood Elf", "Эльф крови", Faction::Horde,
+                     (uint16_t)(C(2) | C(3) | C(4) | C(5) | C(6) | C(8) | C(9)), {2.00f, 1.85f},
+                     "The blood elves of Silvermoon survived the fall of Quel'Thalas. Hungry for magic and set on restoring "
+                     "their people, they have joined the Horde.",
+                     "Эльфы крови из Луносвета пережили падение Кель'Таласа. Жаждущие магии и решившие возродить свой народ, они "
+                     "вступили в Орду.",
+                     "Arcane Torrent: silence nearby enemies and restore resource\nMagic Resistance\nArcane Affinity: "
+                     "+10 Enchanting",
+                     "Волшебный поток: немота врагам рядом и восстановление ресурса\nСопротивление магии\nЧародейство: +10 к наложению чар"});
+        v = a;
+        v.insert(v.end(), h.begin(), h.end());
+    }
+    return v;
+}
+const std::vector<ClassInfo>& wotlkClasses() {
+    static std::vector<ClassInfo> v;
+    if (v.empty()) {
+        v.assign(std::begin(kClasses), std::end(kClasses));
+        v.push_back({6, "DEATHKNIGHT", "Death Knight", "Рыцарь смерти",
+                     "Tank or melee damage. Uses runes and runic power. Plate armor. Starts at level 55.",
+                     "Танк или боец ближнего боя. Руны и сила рун. Латы. Начинает с 55 уровня.",
+                     "Death knights are former champions raised by the Lich King who have broken free of him. They fight with "
+                     "runeblades, frost, disease and the dead. A realm usually asks for a level 55 character first.",
+                     "Рыцари смерти — бывшие герои, поднятые Королём-личом и освободившиеся от его власти. Они сражаются рунными "
+                     "клинками, льдом, болезнями и нежитью. Обычно сначала нужен персонаж 55 уровня."});
+    }
+    return v;
+}
 void setTurtle(bool on) { g_turtle = on; }
+void setWotlk(bool on) { g_wotlk = on; }
 const RaceInfo* races(int* count) {
     if (g_turtle) { *count = (int)turtleRaces().size(); return turtleRaces().data(); }
+    if (g_wotlk) { *count = (int)wotlkRaces().size(); return wotlkRaces().data(); }
     *count = (int)(sizeof kRaces / sizeof kRaces[0]);
     return kRaces;
 }
-const ClassInfo* classes(int* count) { *count = (int)(sizeof kClasses / sizeof kClasses[0]); return kClasses; }
+const ClassInfo* classes(int* count) {
+    if (g_wotlk) { *count = (int)wotlkClasses().size(); return wotlkClasses().data(); }
+    *count = (int)(sizeof kClasses / sizeof kClasses[0]);
+    return kClasses;
+}
 const RaceInfo* race(uint8_t id) {
     int n = 0;
     const RaceInfo* rs = races(&n);
@@ -207,7 +271,9 @@ const RaceInfo* race(uint8_t id) {
     return nullptr;
 }
 const ClassInfo* cls(uint8_t id) {
-    for (const ClassInfo& c : kClasses) if (c.id == id) return &c;
+    int n = 0;
+    const ClassInfo* cs = classes(&n);
+    for (int i = 0; i < n; ++i) if (cs[i].id == id) return &cs[i];
     return nullptr;
 }
 bool allowed(uint8_t r, uint8_t c) {
@@ -332,7 +398,7 @@ std::string classDescription(const Texts& t, uint8_t c, int lang) {
     return lang == 1 ? ci->descRu : ci->descEn;
 }
 
-void appearanceFrom(const uint8_t* chrs, uint32_t size, uint8_t skin, uint8_t hairStyle, Appearance& out) {
+void appearanceFrom(const uint8_t* chrs, uint32_t size, uint8_t skin, uint8_t hairStyle, Appearance& out, bool deathKnight) {
     out = Appearance();
     if (!chrs || !w3d_char_valid(chrs, size)) return;
     const W3dCharHeader* h = w3d_char(chrs);
@@ -340,6 +406,7 @@ void appearanceFrom(const uint8_t* chrs, uint32_t size, uint8_t skin, uint8_t ha
     const W3dCharStyle* st = (const W3dCharStyle*)(chrs + h->offStyles);
     for (uint32_t i = 0; i < h->sectionCount; ++i) {
         const W3dCharSection& c = s[i];
+        if (c.pad == W3D_CSEC_NOT_NEW || (c.pad == W3D_CSEC_DK_ONLY && !deathKnight)) continue;
         if (c.kind == W3D_CSEC_SKIN && c.variation == 0) out.skins.push_back(c.color);
         else if (c.kind == W3D_CSEC_FACE && c.color == skin) out.faces.push_back(c.variation);
         else if (c.kind == W3D_CSEC_HAIR) {
@@ -348,12 +415,21 @@ void appearanceFrom(const uint8_t* chrs, uint32_t size, uint8_t skin, uint8_t ha
         }
     }
     for (uint32_t i = 0; i < h->styleCount; ++i) {
-        if (st[i].kind == 0) out.hairStyles.push_back(st[i].variation);   // bald styles have no texture row
+        if (st[i].kind == 0) {   // bald styles have no texture row; a style whose rows are all another's is left out
+            bool rows = false, mine = false;
+            for (uint32_t k = 0; k < h->sectionCount; ++k)
+                if (s[k].kind == W3D_CSEC_HAIR && s[k].variation == st[i].variation) {
+                    rows = true;
+                    mine |= s[k].pad == 0 || (s[k].pad == W3D_CSEC_DK_ONLY && deathKnight);
+                }
+            if (!rows || mine) out.hairStyles.push_back(st[i].variation);
+        }
         else if (st[i].kind == 1) out.facials.push_back(st[i].variation);
     }
     if (out.hairColors.empty())   // a style without its own colour rows (bald): every colour the race has
         for (uint32_t i = 0; i < h->sectionCount; ++i)
-            if (s[i].kind == W3D_CSEC_HAIR) out.hairColors.push_back(s[i].color);
+            if (s[i].kind == W3D_CSEC_HAIR && (s[i].pad == 0 || (s[i].pad == W3D_CSEC_DK_ONLY && deathKnight)))
+                out.hairColors.push_back(s[i].color);
     sortUnique(out.skins);
     sortUnique(out.faces);
     sortUnique(out.hairStyles);

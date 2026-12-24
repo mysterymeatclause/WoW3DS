@@ -1,4 +1,5 @@
 #include <string.h>
+#include "../../net/invisible_displays.hpp"
 #include "hud_game.hpp"
 
 #include <ctype.h>
@@ -45,6 +46,7 @@ uint32_t powerColor(uint8_t type) {
         case 1: return hudRgba(215, 40, 40);     // rage
         case 2: return hudRgba(215, 130, 40);    // focus
         case 3: return hudRgba(235, 225, 40);    // energy
+        case 6: return hudRgba(0, 190, 235);     // runic power
         default: return hudRgba(40, 80, 235);    // mana
     }
 }
@@ -61,10 +63,10 @@ struct Power { uint8_t type; uint32_t cur, max; };
 Power powerOf(const WorldObject& o) {
     Power p{0, 0, 0};
     p.type = (uint8_t)((o.field(w3n::UF::UNIT_BYTES_0) >> 24) & 0xFF);
-    if (p.type > 3) p.type = 0;
+    if (p.type > 3 && p.type != 6) p.type = 0;   // 6: runic power (3.3.5a)
     p.cur = o.field(w3n::UF::UNIT_POWER1 + p.type);
     p.max = o.field(w3n::UF::UNIT_MAXPOWER1 + p.type);
-    if (p.type == 1) { p.cur /= 10; p.max /= 10; }
+    if (p.type == 1 || p.type == 6) { p.cur /= 10; p.max /= 10; }   // rage and runic power come x10
     return p;
 }
 
@@ -271,7 +273,11 @@ void unitFrame(HudList& l, const HudInput& in, const WorldObject& u, bool player
     }
     // ---- name, level (or the combat / resting icon), party leader
     {
-        const std::string nm = u.self ? std::string(in.selfName) : u.name.empty() ? std::string("...") : u.name;
+        std::string nm = u.self ? std::string(in.selfName) : u.name.empty() ? std::string("...") : u.name;
+        if (u.type == ObjType::Player && !u.self) {   // the roleplay name, when we have their profile
+            const std::string rp = g.rpName(u.guid);
+            if (!rp.empty()) nm = rp;
+        }
         fg.rect(kBarX0, kNameY0, kBarX1, kHealthY0, &bx, &by, &bw, &bh);
         l.textCentered(bx + bw / 2, by + bh / 2 - th / 2, HudList::fit(nm, bw - 4), kGold);
     }
@@ -304,6 +310,8 @@ void unitFrame(HudList& l, const HudInput& in, const WorldObject& u, bool player
         if (crown.ok()) l.image(ix, iy, 12, 12, crown);
         else { disc(l, ix + 6.0f, iy + 6.0f, 5.5f, hudRgba(150, 120, 50)); l.textCentered(ix + 6, iy, "L", kWhite, false); }
     }
+    const int mark = g.markOf(u.guid);   // 3.3.5a: the raid target mark, over the portrait
+    if (mark >= 0) l.mark((int)lroundf(fg.x(kPortraitCx)) - 7, std::max(0, (int)lroundf(fg.y(kPortraitCy - kPortraitR)) - 5), 14, mark);
 }
 
 // ---------------------------------------------------------------- party and pet frames (UI stage 13, WoWVita)
@@ -627,7 +635,7 @@ static void drawMinimap(HudList& l, const HudInput& in, float px, float py) {
         return dx * dx + dy * dy <= (R - 3) * (R - 3);
     };
     for (auto& [guid, o] : g.objects.all()) {
-        if (!o.hasPos || o.self || !o.isUnitLike()) continue;
+        if (!o.hasPos || o.self || !o.isUnitLike() || g.hiddenUnit(o)) continue;
         float p[3];
         o.positionAt(in.nowMs, p);
         float sx, sy;
@@ -739,11 +747,13 @@ void hudBuildGame(HudList& l, const HudInput& in) {
         for (auto& [guid, o] : g.objects.all()) {
             if (!o.hasPos || !o.isUnitLike()) continue;
             if (o.self && !in.showSelfPlate) continue;
+            // 3.3.5a: no name over a trigger or anything else that cannot be selected
+            if (!o.self && g.wotlk() && (w3n::invisibleDisplay(o.displayId()) || (o.field(w3n::UF::UNIT_FLAGS) & 0x02000000u))) continue;
             float p[3];
             o.positionAt(now, p);
             float dx = p[0] - mv.x, dy = p[1] - mv.y;
             float dist = sqrtf(dx * dx + dy * dy);
-            if (dist > 40.0f && guid != g.target()) continue;
+            if (dist > 40.0f && guid != g.target() && g.markOf(guid) < 0) continue;
             float scale = o.fieldF(w3n::UF::OBJECT_SCALE_X);
             if (!(scale > 0.05f && scale < 20.0f)) scale = 1.0f;
             float head[3] = {p[0], p[1], p[2] + 2.0f * scale + 0.35f};
@@ -792,6 +802,10 @@ void hudBuildGame(HudList& l, const HudInput& in) {
                                                    : rk == w3n::Rank::Neutral ? "cp_target_neutral" : "cp_target_friend");
                 if (ti.ok()) { l.image((int)pl.sx - 9, y - 21 - markUp, 18, 18, ti); markUp += 18; }
                 else nm = "> " + nm + " <";
+            }
+            if (const int rm = g.markOf(o.guid); rm >= 0) {   // 3.3.5a: the raid target mark, over the name
+                l.mark((int)pl.sx - 7, y - 18 - markUp, 14, rm);
+                markUp += 17;
             }
             l.textCentered((int)pl.sx, y - 1, nm, isT || aimed ? kWhite : unitColor(g, o));
             if (!sub.empty())
@@ -948,6 +962,16 @@ void hudBuildGame(HudList& l, const HudInput& in) {
     l.fade = rest ? 150 : 255;
     if (me) {
         unitFrame(l, in, *me, true, kPlayerFrameX, kFrameY);
+        if (g.deathKnight()) {   // the six runes under our bars: coloured when ready, filling up while they recharge
+            static const uint32_t kRuneColor[4] = {hudRgba(220, 40, 40), hudRgba(60, 200, 60), hudRgba(60, 170, 255), hudRgba(190, 90, 230)};
+            for (int i = 0; i < 6; ++i) {
+                const int x = 8 + i * 11, y = 36;
+                const uint32_t left = g.runeLeftMs(i, now);
+                l.rect(x, y, 9, 9, hudRgba(0, 0, 0, 180));
+                const int h = left ? (int)(7 * (w3n::GameSession::kRuneCooldownMs - left) / w3n::GameSession::kRuneCooldownMs) : 7;
+                if (h) l.rect(x + 1, y + 1 + (7 - h), 7, h, left ? hudAlpha(kRuneColor[g.runeType(i) & 3], 90) : kRuneColor[g.runeType(i) & 3]);
+            }
+        }
         std::vector<w3n::AuraView> av = g.auras(*me, now);
         std::stable_sort(av.begin(), av.end(), [](const w3n::AuraView& a, const w3n::AuraView& b) { return a.debuff > b.debuff; });
         for (size_t i = 0; i < av.size() && i < 8; ++i) {
@@ -986,6 +1010,13 @@ void hudBuildGame(HudList& l, const HudInput& in) {
     partyStack(l, in, 6, kFrameY + (int)(100 * kFrameScale) + 22);
     if (tgt) {
         unitFrame(l, in, *tgt, false, kTargetFrameX, kFrameY);
+        if (const int cp = g.comboPointsOn(tgt->guid)) {   // under the target's bars: a red pip per point, the fifth gold
+            for (int i = 0; i < 5; ++i) {
+                const float x = (float)(kTargetFrameX + 22 + i * 10), y = 37.0f;
+                disc(l, x, y, 4.0f, hudRgba(0, 0, 0, 190));
+                if (i < cp) disc(l, x, y, 3.0f, cp == 5 ? hudRgba(255, 190, 30) : hudRgba(225, 35, 35));
+            }
+        }
         const int tx = kTargetFrameX + 2, tw = (int)(150 * kFrameScale);
         int ay = kFrameY + (int)(84 * kFrameScale);
         // the target's cast under its frame, like the original's target spell bar: the spell's icon, a yellow bar
@@ -1025,7 +1056,52 @@ void hudBuildGame(HudList& l, const HudInput& in) {
 
     // ---- quest tracker (stage 5.14, 6.63): the followed quests under the minimap like the original's quest watch (up to five,
     // each with the colour its area has on the map)
-    if (in.questTracker && in.followed) {
+    const bool meterUp = in.meter && g.meter.recent(now);
+    if (meterUp) {   // the meter shows during a fight and a few seconds after (the quest tracker waits)
+        const std::vector<w3n::Meter::Row> rows = g.meter.rows(false, false);
+        const float sec = std::max(1.0f, g.meter.seconds(false));
+        const int x = kHudW - 142, w = 138;
+        int y = 84;   // under the minimap, clear of the right-hand buttons
+        l.rect(x - 2, y - 2, w + 4, 14 + 11 * (int)std::min<size_t>(rows.size(), 4), hudRgba(0, 0, 0, 130));
+        char b[32];
+        snprintf(b, sizeof b, "DPS  %u:%02u", (unsigned)sec / 60, (unsigned)sec % 60);
+        l.text(x, y, b, kGold);
+        for (size_t i = 0; i < rows.size() && i < 4; ++i) {
+            const w3n::Meter::Row& r = rows[i];
+            y += 11;
+            const bool me = r.name == g.selfName;
+            l.rect(x, y, (int)((float)w * (float)r.damage / (float)rows[0].damage), 10, me ? hudRgba(150, 110, 20, 170) : hudRgba(60, 90, 140, 170));
+            l.text(x + 2, y, HudList::fit(ascii(r.name), w - 44), kWhite);
+            snprintf(b, sizeof b, "%.0f", (double)r.damage / sec);
+            l.textRight(x + w - 2, y, b, kWhite);
+        }
+    }
+    const w3n::BgState::Slot* battle = g.bg.active();
+    if (battle) {   // the battleground's score, time and our resurrection wave (the quest tracker waits)
+        const int x = kHudW - 142, w = 138, y = meterUp ? 146 : 132;
+        uint32_t alliance = 0, horde = 0, max = 0;
+        const bool score = w3n::battlegroundScore(g.bg, alliance, horde, max);
+        const bool wave = g.bg.spiritGuide && (int32_t)(g.bg.resurrectAtMs - now) > 0;
+        l.rect(x - 2, y - 2, w + 4, 14 + (score ? 22 : 0) + (wave ? 11 : 0), hudRgba(0, 0, 0, 130));
+        char b[48];
+        const uint32_t secs = (now - battle->startedAtMs) / 1000;
+        snprintf(b, sizeof b, "%u:%02u", secs / 60, secs % 60);
+        l.text(x, y, g.bg.ended ? (g.bg.winner == 1 ? "Alliance wins" : g.bg.winner == 0 ? "Horde wins" : "Draw") : b, kGold);
+        int ly = y + 11;
+        if (score) {
+            const std::string of = max ? " / " + std::to_string(max) : std::string();
+            l.text(x, ly, "Alliance", hudRgba(110, 160, 255));
+            l.textRight(x + w - 2, ly, std::to_string(alliance) + of, kWhite);
+            l.text(x, ly + 11, "Horde", hudRgba(255, 90, 80));
+            l.textRight(x + w - 2, ly + 11, std::to_string(horde) + of, kWhite);
+            ly += 22;
+        }
+        if (wave) {
+            snprintf(b, sizeof b, "Resurrect in %u s", (unsigned)((g.bg.resurrectAtMs - now + 999) / 1000));
+            l.text(x, ly, b, hudRgba(80, 230, 80));
+        }
+    }
+    if (in.questTracker && in.followed && !meterUp && !battle) {
         std::vector<w3n::QuestLogEntry> log = g.questLog();
         const int x = kHudW - 142, yMax = 196;
         int y = 132, shown = 0, slot = 0;
@@ -1071,7 +1147,8 @@ void hudBuildGame(HudList& l, const HudInput& in) {
         } else if (life == w3n::Life::Ghost) {
             char b[64];
             float d = g.corpseDistance(here);
-            if (g.canReclaim(here, now)) snprintf(b, sizeof b, "Ghost - A: Resurrect");
+            if (g.bg.active()) snprintf(b, sizeof b, "Ghost - wait by a spirit guide");
+            else if (g.canReclaim(here, now)) snprintf(b, sizeof b, "Ghost - A: Resurrect");
             else if (d >= 0 && d <= 39.0f) snprintf(b, sizeof b, "Ghost - resurrect in %u s", (unsigned)((g.reclaimDelayLeftMs(now) + 999) / 1000));
             else if (d >= 0) snprintf(b, sizeof b, "Ghost - your corpse: %.0f yd", d);
             else snprintf(b, sizeof b, "Ghost");

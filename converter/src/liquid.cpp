@@ -8,6 +8,11 @@
 //   f32 min, max; 9 x 9 { u32 (water: u8 depth, flow0, flow1, filler | magma: u16 s, t), f32 height };
 //   u8 tiles[8][8] (0x0F = no liquid, 0x80 = "dark water": deep, fatigue); 84 bytes of flow data.
 // WoWee's parser keeps one layer, and hides the 0x80 cells (the open sea), so the converter reads MCLQ itself.
+//
+// MH2O (3.3.5a, one top-level chunk; offsets from its payload): 256 x { u32 instances, layerCount, attributes }.
+// Instance (24 bytes): u16 LiquidType.dbc id, u16 vertex format, f32 min, max, u8 x, y, w, h, u32 existsBitmap,
+// u32 vertexData. Formats 0, 1, 3 start with (w+1) x (h+1) heights; format 2 (depth only) or no data: flat at min.
+// Attributes: u64 fishable, u64 deep (8 x 8 bits).
 #include "conv.h"
 
 #include "pipeline/adt_loader.hpp"
@@ -61,6 +66,28 @@ std::vector<McnkLiquid> scanMclq(const std::vector<uint8_t>& b, ConvStats& st) {
         p += 8 + len;
     }
     return out;
+}
+
+// Kind (W3dLiquid) of a 3.3.5a LiquidType.dbc id (the table's Type column).
+int mh2oKind(uint32_t id) {
+    if (id >= 1 && id <= 12) return (int)((id - 1) & 3);
+    switch (id) {
+        case 14: case 100: return W3D_LIQUID_OCEAN;
+        case 15: case 19: case 121: case 141: return W3D_LIQUID_MAGMA;
+        case 20: case 21: return W3D_LIQUID_SLIME;
+        default: return W3D_LIQUID_WATER;
+    }
+}
+
+// The payload of the ADT's MH2O chunk, or null (1.12 tiles).
+const uint8_t* findMh2o(const std::vector<uint8_t>& b, size_t* size) {
+    for (size_t p = 0; p + 8 <= b.size();) {
+        const uint32_t len = rd32(&b[p + 4]);
+        if (len > b.size() - p - 8) break;
+        if (!std::memcmp(&b[p], "O2HM", 4) && len >= 256 * 12) { *size = len; return &b[p + 8]; }
+        p += 8 + len;
+    }
+    return nullptr;
 }
 
 void initChunk(ConvStats::LiquidChunk& c) {
@@ -119,7 +146,44 @@ void collectAdtLiquids(const Options& o, const std::vector<uint8_t>* adtBytes, c
         initChunk(c);
         return c;
     };
-    if (adtBytes) {   // the real file: every layer, deep cells
+    size_t h2oSize = 0;
+    const uint8_t* h2o = adtBytes ? findMh2o(*adtBytes, &h2oSize) : nullptr;
+    if (h2o) {   // 3.3.5a
+        auto fits = [&](uint64_t ofs, uint64_t n) { return ofs <= h2oSize && n <= h2oSize - ofs; };
+        for (int ci = 0; ci < 256; ++ci) {
+            const uint32_t ofsInst = rd32(h2o + ci * 12), count = rd32(h2o + ci * 12 + 4), ofsAttr = rd32(h2o + ci * 12 + 8);
+            if (!count) continue;
+            if (count > 16 || !fits(ofsInst, (uint64_t)count * 24)) { ++st.liquidMclqBad; continue; }
+            const uint8_t* deep = ofsAttr && fits(ofsAttr, 16) ? h2o + ofsAttr + 8 : nullptr;
+            for (uint32_t k = 0; k < count; ++k) {
+                const uint8_t* in = h2o + ofsInst + (size_t)k * 24;
+                const uint32_t type = in[0] | in[1] << 8, format = in[2] | in[3] << 8;
+                const float minH = rdf(in + 4);
+                const int x = in[12], y = in[13], w = in[14], ht = in[15];
+                const uint32_t ofsBits = rd32(in + 16), ofsVerts = rd32(in + 20);
+                if (w < 1 || ht < 1 || x + w > 8 || y + ht > 8) { ++st.liquidMclqBad; continue; }
+                const int vw = w + 1;
+                const bool haveH = ofsVerts && format != 2 && fits(ofsVerts, (uint64_t)vw * (ht + 1) * 4);
+                const uint8_t* bits = ofsBits && fits(ofsBits, (uint64_t)(w * ht + 7) / 8) ? h2o + ofsBits : nullptr;
+                float heights[81];
+                uint8_t tiles[64];
+                std::fill(heights, heights + 81, minH);
+                std::fill(tiles, tiles + 64, 0x0F);
+                if (haveH)
+                    for (int j = 0; j <= ht; ++j)
+                        for (int i = 0; i < vw; ++i) heights[(y + j) * 9 + x + i] = rdf(h2o + ofsVerts + (size_t)(j * vw + i) * 4);
+                for (int j = 0; j < ht; ++j)
+                    for (int i = 0; i < w; ++i) {
+                        const int bit = j * w + i;
+                        if (bits && !((bits[bit / 8] >> (bit % 8)) & 1)) continue;
+                        const int r = y + j, c = x + i;
+                        tiles[r * 8 + c] = deep && ((deep[r] >> c) & 1) ? 0x80 : 0;
+                    }
+                mergeLayer(chunkOf(ci), mh2oKind(type), heights, tiles, st);
+                ++st.liquidLayers;
+            }
+        }
+    } else if (adtBytes) {   // the real file: every layer, deep cells
         static const int kKinds[4] = {W3D_LIQUID_WATER, W3D_LIQUID_OCEAN, W3D_LIQUID_MAGMA, W3D_LIQUID_SLIME};
         for (const McnkLiquid& m : scanMclq(*adtBytes, st)) {
             if (!m.count || m.index >= 256) continue;
@@ -201,6 +265,9 @@ int wmoLiquidKind(uint32_t rootFlags, uint32_t rootId, uint32_t groupFlags, uint
         case 2: return W3D_LIQUID_OCEAN;
         case 3: return W3D_LIQUID_MAGMA;
         case 4: case 21: return W3D_LIQUID_SLIME;
+        case 41: case 61: case 81: return W3D_LIQUID_WATER;   // 3.3.5a's instance and Wintergrasp waters
+        case 100: return W3D_LIQUID_OCEAN;
+        case 121: case 141: return W3D_LIQUID_MAGMA;
         default: return -1;
     }
 }

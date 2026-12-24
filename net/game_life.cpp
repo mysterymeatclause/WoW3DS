@@ -209,6 +209,7 @@ void GameSession::selectGossip(size_t i, uint32_t nowMs) {
     if (!gossip.open || i >= gossip.options.size()) return;
     Writer w;
     w.u64(gossip.npc);
+    if (wotlk_) w.u32(gossipMenuId_);
     w.u32(gossip.options[i].index);
     // Coded options (a password box) would add the code string; none of the ones a 3DS player meets need it.
     send(CMSG_GOSSIP_SELECT_OPTION, w.b, nowMs);
@@ -221,8 +222,10 @@ void GameSession::selectGossip(size_t i, uint32_t nowMs) {
 // answers with SMSG_LOOT_RESPONSE (chests) or the quest giver's windows.
 namespace {
 enum : uint16_t { CMSG_GAMEOBJ_USE = 0x0B1 };
+constexpr uint32_t kGoMeetingStone = 23, kGoGuildBank = 34;
 constexpr uint32_t kGoQuestGiver = 2, kGoChest = 3, kGoGoober = 10, kGoActivate = 0x1, kGoButton = 1, kGoText = 9, kGoRitual = 18,
                     kGoSpellCaster = 22;
+constexpr uint32_t kGoFlagStand = 24, kGoFlagDrop = 26;
 }
 
 const char* GameSession::useVerb(const WorldObject& o) const {
@@ -254,19 +257,26 @@ GameSession::ObjectAction GameSession::objectAction(const WorldObject& o) const 
         return a;
     }
     if (type == kGoQuestGiver) { a.verb = "Quest"; return a; }
+    if (wotlk_ && type == kGoGuildBank) { a.verb = "Guild bank"; return a; }
+    if (wotlk_ && type == 32) { a.verb = "Barber"; return a; }   // the chair: CMSG_GAMEOBJ_USE, then 0x427
+    if (type == kGoFlagStand || type == kGoFlagDrop) { a.verb = "Take"; return a; }   // battleground flags: CMSG_GAMEOBJ_USE
+    // a battleground banner that is a button opens like a locked chest (button lock id in data[1], data[4] set)
+    const ObjectTable::GoInfo* banner = type == kGoButton ? objects.goInfo(o.entry()) : nullptr;
+    const bool isBanner = banner && banner->data[1] && banner->data[4];
     // 6.73: quest objects of other types too - buttons (1), readable texts (9), summoning rituals (18), spell casters (22): the
     // original client lets you click any of them and the server decides (a quest credit, a spell, "nothing happens")
-    if (type == kGoButton || type == kGoText || type == kGoRitual || type == kGoSpellCaster) {
+    if (wotlk_ && type == kGoMeetingStone) { a.verb = "Summon"; return a; }   // summons the targeted group member
+    if ((type == kGoButton && !isBanner) || type == kGoText || type == kGoRitual || type == kGoSpellCaster) {
         a.verb = type == kGoText ? "Read" : "Use";
-        a.weak = !(dyn & kGoActivate);
+        a.weak = !(dyn & kGoActivate) && !(wotlk_ && type == kGoRitual);   // a summoning portal is there to be clicked
         return a;
     }
-    if (type != kGoChest && type != kGoGoober) return a;
+    if (type != kGoChest && type != kGoGoober && !isBanner) return a;
     const ObjectTable::GoInfo* gi = objects.goInfo(o.entry());
-    const uint32_t lockId = gi ? gi->data[0] : 0;
+    const uint32_t lockId = gi ? gi->data[isBanner ? 1 : 0] : 0;
     // a goober the server did not flag for us (quest state not sent yet, other cores' flags) is still offered, after the flagged ones
     if (type == kGoGoober && !(dyn & kGoActivate) && !lockId) a.weak = true;
-    a.verb = type == kGoGoober ? "Use" : (dyn & kGoActivate) ? "Loot" : "Open";
+    a.verb = type != kGoChest ? "Use" : (dyn & kGoActivate) ? "Loot" : "Open";
     const std::vector<LockCase>* lock = lockId ? locks.lock(lockId) : nullptr;
     if (!lock) return a;   // no lock (or no locks.txt): CMSG_GAMEOBJ_USE
     for (const LockCase& c : *lock) {
@@ -337,6 +347,14 @@ std::string GameSession::interact(uint64_t guid, const float pos[3], uint32_t no
         if (!attackWanted_) startAttack(nowMs);
         return "";
     }
+    // 3.3.5a: a mount or a gun to climb on (UNIT_NPC_FLAG_SPELLCLICK), when there is nothing to talk about
+    if (wotlk_ && t->isUnitLike() && (t->field(UF::UNIT_NPC_FLAGS) & 0x01000000u) && !(t->field(UF::UNIT_NPC_FLAGS) & (kNpcGossip | kNpcQuestGiver))) {
+        if (d > kInteractRange) return "You are too far away";
+        Writer w;
+        w.u64(guid);
+        sendRaw(0x3F8, w.b, nowMs);   // CMSG_SPELLCLICK
+        return "";
+    }
     if (t->isUnitLike() && t->type == ObjType::Unit && t->field(UF::UNIT_NPC_FLAGS)) {
         if (d > kInteractRange) return "You are too far away";
         if (lootWindow.open) closeLoot(nowMs);
@@ -363,6 +381,9 @@ std::string GameSession::interact(uint64_t guid, const float pos[3], uint32_t no
         }
         if (lootWindow.open) closeLoot(nowMs);
         if (t->field(UF::GAMEOBJECT_TYPE_ID) == kGoMailbox) { openMailbox(guid, nowMs); return ""; }   // the client opens it
+        if (wotlk_ && t->field(UF::GAMEOBJECT_TYPE_ID) == kGoGuildBank) { openGuildBank(guid, nowMs); return ""; }
+        if (wotlk_ && t->field(UF::GAMEOBJECT_TYPE_ID) == kGoMeetingStone && !inParty(target_))
+            return "Target the group member you want to summon first";
         ObjectAction act = objectAction(*t);
         if (act.spell) {   // herbs, ore, locked chests: the OPEN_LOCK spell at the object (TARGET_FLAG_GAMEOBJECT)
             Writer w;

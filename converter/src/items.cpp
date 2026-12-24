@@ -13,6 +13,7 @@
 // ItemDisplayInfo (vanilla, 23 fields; WoWee classic dbc_layouts): ID 0, LeftModel 1, RightModel 2, LeftModelTexture 3,
 // RightModelTexture 4, Icon 5, GeosetGroup1..3 6..8, Flags 9, SpellVisualID 10, GroupSoundID 11, HelmetGeosetVis 12/13,
 // textures ArmUpper..Foot 14..21, ItemVisual 22.
+// 3.3.5a (25 fields) has a second icon column: GeosetGroup 7..9, HelmetGeosetVis 13/14, textures 15..22.
 #include "conv.h"
 #include "w3d_character.h"
 
@@ -33,11 +34,11 @@ const Rect kRegion[W3D_ITEM_REGIONS] = {{0, 0, 128, 64},    {0, 64, 128, 64},   
                                        {128, 64, 128, 32}, {128, 96, 128, 64}, {128, 160, 128, 64}, {128, 224, 128, 32}};
 const char* const kRegionDir[W3D_ITEM_REGIONS] = {"ArmUpperTexture", "ArmLowerTexture", "HandTexture",       "TorsoUpperTexture",
                                                   "TorsoLowerTexture", "LegUpperTexture", "LegLowerTexture", "FootTexture"};
-const uint32_t kColTex[W3D_ITEM_REGIONS] = {14, 15, 16, 17, 18, 19, 20, 21};
 
-// Suffix of the racial models and textures (Helm_Plate_B_01_HuM.m2 ...), races 1..8.
-const char* const kRaceSuffix[9][2] = {{"", ""},        {"_HuM", "_HuF"}, {"_OrM", "_OrF"}, {"_DwM", "_DwF"}, {"_NiM", "_NiF"},
-                                      {"_ScM", "_ScF"}, {"_TaM", "_TaF"}, {"_GnM", "_GnF"}, {"_TrM", "_TrF"}};
+// Suffix of the racial models and textures (Helm_Plate_B_01_HuM.m2 ...), races 1..11 (9 has no characters).
+const char* const kRaceSuffix[12][2] = {{"", ""},        {"_HuM", "_HuF"}, {"_OrM", "_OrF"}, {"_DwM", "_DwF"}, {"_NiM", "_NiF"},
+                                      {"_ScM", "_ScF"}, {"_TaM", "_TaF"}, {"_GnM", "_GnF"}, {"_TrM", "_TrF"},
+                                       {"", ""},        {"_BeM", "_BeF"}, {"_DrM", "_DrF"}};
 
 std::string stripExt(std::string n) {
     size_t d = n.rfind('.');
@@ -82,7 +83,8 @@ bool convertItems(const Options& o, const DataDir& data, PackWriter& pack, ConvS
         return false;
     }
     const bool haveVis = vis.load(data, "HelmetGeosetVisData.dbc");
-    uint32_t visCol[2] = {12, 13};
+    const uint32_t shift = idi.fields >= 25 ? 1 : 0;   // 3.3.5a
+    uint32_t visCol[2] = {12 + shift, 13 + shift};
     if (haveVis) {
         uint32_t m, f;
         findVisColumns(idi, vis, m, f);
@@ -165,11 +167,11 @@ bool convertItems(const Options& o, const DataDir& data, PackWriter& pack, ConvS
         W3dItemDisplay d{};
         bool any = false;
         for (int k = 0; k < 3; ++k) {
-            d.gg[k] = (uint8_t)std::min<uint32_t>(idi.u32(r, 6 + k), 20);
+            d.gg[k] = (uint8_t)std::min<uint32_t>(idi.u32(r, 6 + shift + k), 20);
             any |= d.gg[k] != 0;
         }
         for (int reg = 0; reg < W3D_ITEM_REGIONS; ++reg) {
-            std::string tex = idi.str(r, kColTex[reg]);
+            std::string tex = idi.str(r, 14 + shift + reg);
             if (tex.empty()) continue;
             for (int sex = 0; sex < 2; ++sex) {
                 d.img[sex][reg] = regionLayer(reg, tex, sex);
@@ -216,15 +218,16 @@ bool convertItems(const Options& o, const DataDir& data, PackWriter& pack, ConvS
                 // helmets: Head\<name><_HuM>.m2 per race and sex; the texture <tex><_HuM>.blp, else <tex>.blp
                 if (!d.model[0] && !d.model[1] && !modelL.empty()) {
                     bool haveAny = false;
-                    for (uint32_t race = 1; race <= 8; ++race)
+                    for (uint32_t race = 1; race <= 11; ++race)
                         for (uint32_t sex = 0; sex < 2; ++sex) {
                             const std::string sfx = kRaceSuffix[race][sex];
+                            if (sfx.empty()) continue;
                             std::string hm = findModel(modelL + sfx, "Head");
                             if (hm.empty()) hm = findModel(modelL, "Head");
                             if (hm.empty()) continue;
                             std::string ht = findTexture(texL, "Head", sfx);
                             uint32_t id = addItemModel(pack, data, hm, ht, o, st);
-                            d.helm[(race - 1) * 2 + sex] = id;
+                            (race <= 8 ? d.helm[(race - 1) * 2 + sex] : d.helmBc[(race - 10) * 2 + sex]) = id;
                             haveAny |= id != 0;
                         }
                     if (haveAny) {

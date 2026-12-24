@@ -7,6 +7,7 @@
 //   scale  - the same at scale 2 (the floor 0.4 over the origin);
 //   placed - nothing once the frame forgets the object.
 //   objwmo_test <pack.w3dp>
+#include "../source/objcoll.hpp"
 #include "../source/world.h"
 #include "w3d_format.h"
 
@@ -94,6 +95,56 @@ int main(int argc, char** argv) {
         world(0, 0, 1, at);
         CHECK(!streamerFloorHeight(at[0], at[1], P[2] + 1.0f, &z), "forgotten with the frame");
     }
+    {   // an M2 game object's solid shape (the fence, GameObjectDisplayInfo 4012): a walk across it stops
+        const uint32_t sid = W3D_OBJSHAPE_ID | 4012u;
+        CHECK(streamerHasObjWmo(sid) && streamerHasDisplay(0x80000000u | 4012u), "the fence: a solid shape and a display");
+        const ObjWmo* f = streamerObjWmo(sid, P, 3100);
+        CHECK(f && f->parts.empty() && !f->collBlob.empty(), "the fence's shape loads, with no parts");
+        for (float a : {0.0f, 1.5708f, 0.7f}) {
+            streamerObjWmoTick(3200);
+            streamerObjWmoPlace(f, P, a, 1.0f);
+            const float ca = cosf(a), sa = sinf(a);
+            float fx = P[0] + sa * 3.0f, fy = P[1] - ca * 3.0f;   // local (0, -3)
+            float tx = P[0] - sa * 3.0f, ty = P[1] + ca * 3.0f;   // local (0, 3)
+            const bool hit = streamerCollideMove(fx, fy, P[2], &tx, &ty);
+            const float ly = -sa * (tx - P[0]) + ca * (ty - P[1]);
+            CHECK(hit && ly < -0.1f && ly > -0.8f, "fence turned %.2f: the walk stops at local y %.2f", a, ly);
+        }
+        streamerObjWmoTick(3300);   // not placed (an open door): the same walk goes through
+        float tx = P[0], ty = P[1] + 3.0f;
+        CHECK(!streamerCollideMove(P[0], P[1] - 3.0f, P[2], &tx, &ty), "not placed: nothing stops the walk");
+    }
+    {   // a leaning face too flat to be a wall (45 degrees, rising along +x from the ground): from under it the walker is
+        // stopped before going in, and slides along it; from the foot it is a ramp to walk up
+        const float q[18] = {0, -4, 0,  6, -4, 6,  6, 4, 6,   0, -4, 0,  6, 4, 6,  0, 4, 0};
+        for (bool model : {true, false}) {
+            std::vector<uint8_t> blob;
+            CHECK(objcoll::build(q, 2, blob, model), "the leaning face builds");
+            objcoll::Placed pl{};
+            pl.coll = blob.data();
+            pl.scale = 1.0f;
+            pl.radius = 12.0f;
+            float x = 5.0f, y = 0.0f;
+            for (int i = 0; i < 60; ++i) {   // walking -x, under the face
+                float tx = x - 0.2f, ty = y;
+                objcoll::collideMove(pl, x, y, 0.0f, 0.35f, &tx, &ty);
+                x = tx; y = ty;
+            }
+            CHECK(model ? x > 1.9f && x < 2.3f : x < 0.0f, "model %d: under the leaning face the walk ends at x %.2f", (int)model, x);
+            float z = 0;
+            x = -1.0f;
+            for (int i = 0; i < 25; ++i) {   // walking +x, up it
+                float tx = x + 0.2f, ty = 0, fz;
+                objcoll::collideMove(pl, x, 0.0f, z, 0.35f, &tx, &ty);
+                x = tx;
+                if (objcoll::floorAt(pl, x, 0.0f, z, 1.5f, &fz)) z = fz;
+            }
+            CHECK(x > 3.9f && std::fabs(z - x) < 0.3f, "model %d: up the face to x %.2f z %.2f", (int)model, x, z);
+        }
+    }
+    CHECK(objcoll::shapeIsSolid(0, 1) && !objcoll::shapeIsSolid(0, 0) && !objcoll::shapeIsSolid(0, 2), "a door: solid only closed");
+    CHECK(objcoll::shapeIsSolid(10, 0) && objcoll::shapeIsSolid(3, 1) && !objcoll::shapeIsSolid(7, 1) && !objcoll::shapeIsSolid(11, 1),
+          "crystals and chests solid; chairs and lifts not");
     // let go after 30 s unused
     streamerObjWmoTick(40000);
     for (int f = 0; f < 10; ++f) { streamerUpdate(cam, 300.0f, true); streamerEndFrame(); }

@@ -14,6 +14,7 @@
 //           START quit. Online walking: the controller scheme of pad.hpp (New 3DS or Old 3DS, START menu).
 #include <unordered_map>
 #include "audio.hpp"
+#include "data_dir.hpp"
 #include "audio_core.hpp"
 #include "cinematic.hpp"
 #include "unit_state.hpp"
@@ -24,6 +25,7 @@
 #include "spell_view.hpp"
 #include "world.h"
 #include "w3d_collision.h"
+#include "objcoll.hpp"
 #include "vram_guard.hpp"
 #include "glue_data.hpp"
 #include "login.hpp"
@@ -38,6 +40,8 @@
 #include "stick_cal.hpp"
 #include "portal.hpp"
 #include "swim.hpp"
+#include "fly.hpp"
+#include "../../net/invisible_displays.hpp"
 #include "action_layout.hpp"
 #include "ui_style.hpp"
 #include "ui_assets.hpp"
@@ -261,6 +265,9 @@ static void collectCreatures(w3n::GameSession& g, uint32_t nowMs, const float ca
     cand.clear();
     for (auto& [guid, o] : g.objects.all()) {
         if (!o.hasPos || (o.self && !withSelf)) continue;
+        if (o.self && g.vehicle()) continue;   // 3.3.5a: aboard a vehicle
+        // 3.3.5a: triggers have nothing to draw; left in, they would take the places of real creatures in a crowd
+        if (!o.self && g.wotlk() && w3n::invisibleDisplay(o.displayId())) continue;
         if (o.type != w3n::ObjType::Unit && o.type != w3n::ObjType::Player) continue;
         CreatureSeen c;
         c.guid = guid;
@@ -276,7 +283,8 @@ static void collectCreatures(w3n::GameSession& g, uint32_t nowMs, const float ca
         if (!c.displayId && !c.look) continue;
         // On a taxi / Charge the server's spline is the truth, for us too; otherwise our own position is the one we send.
         const bool serverMove = o.self && o.pathActive;
-        if (o.self && !serverMove) {
+        const bool steered = guid == g.driving();   // 3.3.5a: a vehicle (or a possessed unit) under our stick
+        if (steered || (o.self && !serverMove && !g.driving())) {
             const w3n::MovementInfo& me = g.mover.info();
             c.pos[0] = me.x; c.pos[1] = me.y; c.pos[2] = me.z;
             c.yaw = me.o;
@@ -289,11 +297,11 @@ static void collectCreatures(w3n::GameSession& g, uint32_t nowMs, const float ca
         c.farFade = farFadeAt(d2);
         float scale = o.fieldF(w3n::UF::OBJECT_SCALE_X);
         c.scale = (scale > 0.05f && scale < 20.0f) ? scale : 1.0f;
-        c.speed = o.self && !serverMove
+        c.speed = steered || (o.self && !serverMove && !g.driving())
                       ? ((g.mover.info().flags & w3n::MoveFlag::MaskMoving) ? g.mover.speeds.forFlags(g.mover.info().flags) : 0.0f)
                       : o.groundSpeedAt(nowMs);
         fillUnitState(g, o, nowMs, c);   // the animation stage: everything the unit is doing
-        if (!o.self && o.type == w3n::ObjType::Unit && !snapToGround(o, c, nowMs)) continue;   // 6.83
+        if (!o.self && !steered && o.type == w3n::ObjType::Unit && !snapToGround(o, c, nowMs)) continue;   // 6.83
         // 6.62: ghosts (PLAYER_FLAGS_GHOST: we ourselves, or another ghost we can see) and spirit healers / guides are translucent
         if (o.type == w3n::ObjType::Player) c.ghost = o.self ? g.life() == w3n::Life::Ghost : (o.field(w3n::UF::PLAYER_FLAGS) & 0x10) != 0;
         else c.ghost = (o.field(w3n::UF::UNIT_NPC_FLAGS) & 0x60) != 0 && !o.dead();
@@ -490,6 +498,8 @@ static void buildMarkers(w3n::GameSession& g, uint32_t nowMs, const float camPos
         if (!o.hasPos || o.self) continue;
         bool unit = o.isUnitLike();
         if (!unit && o.type != w3n::ObjType::GameObject) continue;
+        // 3.3.5a: triggers and particle-only creatures have nothing to draw, so no stand-in either
+        if (unit && g.wotlk() && (w3n::invisibleDisplay(o.displayId()) || w3n::effectOnlyDisplay(o.displayId()))) continue;
         if (view.drawn(guid)) continue;   // drawn as an animated model
         // Stage 6.12: no stand-in while a model loads or for a unit too far / over the crowd limit - only what has no model
         // in the pack at all gets a marker (near): a unit whose display is missing, an object not converted.
@@ -605,7 +615,7 @@ static uint32_t zoneParentOf(uint32_t id) { return g_login.glueTexts().zoneParen
 static snd::MusicTable g_mapAreas;
 static uint32_t zoneAtPoint(uint32_t mapId, float x, float y) {
     static bool tried = false, ok = false;
-    if (!tried) { tried = true; ok = g_mapAreas.load((std::string(kOutDir) + "/sound").c_str()); }
+    if (!tried) { tried = true; ok = g_mapAreas.load(dataPath("sound").c_str()); }
     if (!ok) return 0;
     uint32_t a = g_mapAreas.areaAt(mapId, x, y);
     for (int i = 0; a && i < 3; ++i) {
@@ -616,15 +626,26 @@ static uint32_t zoneAtPoint(uint32_t mapId, float x, float y) {
     return a;
 }
 
-static const char* findPack() {
+// The pack of map 0, or (firstOfAny) failing that of another continent: a conversion of only Kalimdor or Outland must start too.
+// The old test pack in romfs is not a fallback: its version is stale and it hid the real trouble ("no converted files here").
+static const char* findPack(bool firstOfAny = false) {
     // map0.w3dp: the Eastern Kingdoms of 'w3dconv --all' (stage 5.27, with the shared pool common*.w3dp); test.w3dp: a region
-    static const char* candidates[] = {"sdmc:/3ds/w3dproto/map0.w3dp", "sdmc:/3ds/w3dproto/test.w3dp", "sdmc:/3ds/w3dproto/synth.w3dp",
-                                       "romfs:/synth.w3dp"};
-    for (const char* p : candidates) {
+    static const std::string candidates[] = {dataPath("map0.w3dp"), dataPath("test.w3dp"), dataPath("synth.w3dp"),
+                                             dataPath("map1.w3dp"), dataPath("map530.w3dp"), dataPath("map571.w3dp")};
+    const int n = firstOfAny ? 6 : 3;
+    for (int i = 0; i < n; ++i) {
+        const char* p = candidates[i].c_str();
         FILE* f = fopen(p, "rb");
         if (f) { fclose(f); return p; }
     }
     return nullptr;
+}
+
+// N of ".../mapN.w3dp", 0 for any other name.
+static uint32_t packMapId(const char* path) {
+    const char* name = strrchr(path, '/');
+    name = name ? name + 1 : path;
+    return strncmp(name, "map", 3) == 0 ? (uint32_t)strtoul(name + 3, nullptr, 10) : 0;
 }
 
 static void writeReport(const Bench* b, float drawDist, const RenderSettings& rs) {
@@ -881,6 +902,18 @@ static void addObjectBuildings(w3n::GameSession& g, uint32_t nowMs, const float 
         if (o.transportOutOfRange && !shipPose) continue;
         float p[3], yaw;
         o.positionAt(nowMs, p, &yaw);
+        // Objects with an M2 model (crystals, doors, veins ...) are drawn elsewhere; their solid shape is placed here.
+        if (!owmo && !o.isPathTransport() && !o.hasTransportProgress && !o.predicted) {
+            const uint32_t shape = W3D_OBJSHAPE_ID | o.displayId();
+            const float dx = p[0] - camPos[0], dy = p[1] - camPos[1];
+            if (dx * dx + dy * dy < 100.0f * 100.0f && objcoll::shapeIsSolid(o.goType(), o.goState()) && streamerHasObjWmo(shape))
+                if (const ObjWmo* solid = streamerObjWmo(shape, p, nowMs)) {
+                    float scale = o.fieldF(w3n::UF::OBJECT_SCALE_X);
+                    if (!(scale > 0.05f && scale < 20.0f)) scale = 1.0f;
+                    streamerObjWmoPlace(solid, p, yaw, scale, guid);
+                }
+            continue;
+        }
         const ObjWmo* w = owmo ? streamerObjWmo(did, p, nowMs) : nullptr;   // also starts the load
         if (o.predicted) {   // 7.28: our own guess - only in the map its phase puts it in
             const w3n::TransportPose* tp = g.objects.transportPose(guid);
@@ -954,7 +987,7 @@ int main() {
     portrait::init();   // UI stage 8: the unit frames' portraits (two 64x64 textures in VRAM, before the streamer fills it)
     {
         char uiPath[96];
-        snprintf(uiPath, sizeof uiPath, "%s/ui.w3dp", kOutDir);
+        snprintf(uiPath, sizeof uiPath, "%s", dataPath("ui.w3dp").c_str());
         ui::assets().open(uiPath);
     }
     bool bottomGpu = false;   // the GPU drew the touch screen last (the console must clear it before printing)
@@ -964,8 +997,8 @@ int main() {
     g_report.appRegion = osGetMemRegionSize(MEMREGION_APPLICATION);
 
     PackIndex index;
-    char err[160] = "no pack found (put test.w3dp in sdmc:/3ds/w3dproto/)";
-    const char* packPath = findPack();
+    char err[160] = "[build 10] no converted files found (put map0.w3dp and common.w3dp in sdmc:/3ds/w3dproto/data/)";
+    const char* packPath = findPack(true);
     bool ok = packPath && index.open(packPath, err, sizeof err) && streamerInit(&index, err, sizeof err);
     if (ok) pvs::load(index.path, index.buildId);   // 6.54
     if (ok) hlod::load(index.path, index.buildId);   // 6.57
@@ -1013,6 +1046,7 @@ int main() {
     // Online character state (stage 5): feet position, jump, last held direction.
     float pl[3] = {0, 0, 0}, plVz = 0;
     float fallFromZ = 0; bool airborne = false, jumped = false, wasOnlineWalk = false, onFloor = false, wasServerMove = false, wasServerMoveSent = false;
+    uint64_t lastMover = 0;   // 3.3.5a: who our movement steered last frame
     swim::State swimState;           // stage 5.26: momentum of a plunge, floating back up
     bool wallHit = false;          // a wall stopped/deflected this frame's step (HUD)
     std::vector<W3dBlockBox> doorBoxes;   // stage 5.41: closed doors near us
@@ -1062,8 +1096,8 @@ int main() {
             have = streamerReadEntry(W3D_ENTRY_GLUE, sceneId, &g, sizeof g) && g.modelId;
             // 6.99: Turtle WoW's races in a pack without their scene: the nearest one (Goblin - the Orcs' Durotar, High Elf - the
             // Night Elves' forest) instead of the character alone on the clear colour
-            if (!have && (sceneId == 9 || sceneId == 10))
-                have = streamerReadEntry(W3D_ENTRY_GLUE, sceneId == 9 ? 2u : 4u, &g, sizeof g) && g.modelId;
+            if (!have && (sceneId >= 9 && sceneId <= 11))
+                have = streamerReadEntry(W3D_ENTRY_GLUE, sceneId == 9 ? 2u : sceneId == 10 ? 4u : 1u, &g, sizeof g) && g.modelId;
             if (have) model = streamerAcquireItemModel(g.modelId);
         }
         bool ready() const { return model && model->h && model->state == AssetState::Ready && model->texturesReady(); }
@@ -1227,7 +1261,7 @@ int main() {
     applyTopMode(padCfg.topMode);
     fsrUpdate();
     // Sound: sdmc:/3ds/w3dproto/sound/ from w3dconv --sound (else built-in blips); the DSP firmware is OpenDSP, linked in
-    audio::init((std::string(kOutDir) + "/sound").c_str());
+    audio::init(dataPath("sound").c_str());
     audio::setVolumes(padCfg.musicVol, padCfg.sfxVol, padCfg.ambVol);
     soundWorld.load(audio::soundsTxt());
     Pad pad;
@@ -1239,7 +1273,7 @@ int main() {
     // 7.04: intro cinematics (sound/cinematics.txt of w3dconv --sound): the camera flies the intro's path, the narration plays,
     // A or B skips; the server hears CMSG_COMPLETE_CINEMATIC when it ends. Without the file the intro is answered at once.
     cine::Table cineTable;
-    const bool haveCine = cineTable.load(std::string(kOutDir) + "/sound/cinematics.txt");
+    const bool haveCine = cineTable.load(dataPath("sound/cinematics.txt"));
     perf::event("cinematics: %s", haveCine ? "sound/cinematics.txt read" : "no sound/cinematics.txt - intros are skipped");
     struct CinePlay { const cine::Sequence* s = nullptr; uint32_t id = 0, startMs = 0; size_t nextSound = 0; float yaw = 0, pitch = 0; };
     CinePlay cinPlay;
@@ -1306,11 +1340,11 @@ int main() {
 
     // (sdmc:/3ds/w3dproto/map<N>.w3dp; map 0 is test.w3dp or map0.w3dp). The streamer is shut down and started again on
     // the new pack. Without a pack for the map the old one stays and the HUD note says so.
-    uint32_t curMap = 0;
+    uint32_t curMap = packMapId(packPath);
     auto ensureMap = [&](uint32_t m, const float at[3]) -> bool {
         if (m == curMap) return true;
         char path[128];
-        snprintf(path, sizeof path, "%s/map%lu.w3dp", kOutDir, (unsigned long)m);
+        snprintf(path, sizeof path, "%s", dataPath("map" + std::to_string((unsigned long)m) + ".w3dp").c_str());
         if (m == 0) {
             const char* fp = findPack();
             if (fp) snprintf(path, sizeof path, "%s", fp);
@@ -1521,6 +1555,26 @@ int main() {
                 cam.yaw = uiOut.yaw;
             }
             if (uiOut.keyboardShown) lastTick = svcGetSystemTick();   // the keyboard took seconds: no huge dt
+            {   // roleplay: the character's profile file, read when we enter the world as it
+                static std::string rpFor, rpPath;
+                gs.rp.enabled = padCfg.roleplay;
+                if (!gs.selfName.empty() && gs.selfName != rpFor) {
+                    rpFor = gs.selfName;
+                    rpPath = std::string(kOutDir) + "/rp_" + rpFor + ".txt";
+                    std::string file;
+                    if (FILE* f = fopen(rpPath.c_str(), "rb")) {
+                        char buf[512];
+                        size_t n;
+                        while ((n = fread(buf, 1, sizeof buf, f)) > 0 && file.size() < 32768) file.append(buf, n);
+                        fclose(f);
+                        gs.rp.me.parse(file);
+                    } else {
+                        gs.rp.me = w3n::RpProfile();
+                        if (padCfg.roleplay) uiOut.rpChanged = true;   // the empty form, to be filled in
+                    }
+                }
+                if (uiOut.rpChanged && !rpPath.empty()) uiWriteFileAsync(rpPath.c_str(), gs.rp.me.text());
+            }
             if (uiOut.configChanged) { uiWriteFileAsync(padPath, padCfg.text()); perf::setEnabled(padCfg.perfLog); }   // (6.5: in the background)
             if (uiOut.graphicsChanged) {   // the Settings tab: draw distance, world objects
                 distIdx = std::clamp(padCfg.drawDist, 0, 3);
@@ -1929,6 +1983,32 @@ int main() {
                 eyeValid = false;
             }
             wasServerMove = serverMoveNow;
+            // 3.3.5a: vehicles. A new mover (boarding, getting off) puts the walker where that unit stands; a passenger who
+            // does not steer goes where the vehicle goes.
+            bool passenger = false;
+            if (onlineWalk) {
+                game->vehicleTick(netMs);
+                if (game->moverId() != lastMover) {
+                    if (lastMover && !serverMoveNow) {
+                        const w3n::MovementInfo& m = game->mover.info();
+                        pl[0] = m.x; pl[1] = m.y; pl[2] = m.z; charYaw = m.o;
+                        airborne = jumped = false;
+                        plVz = 0;
+                        heldDir = 0;
+                        eyeValid = false;
+                    }
+                    lastMover = game->moverId();
+                }
+                if (game->vehicle() && !game->driving()) {
+                    if (const w3n::WorldObject* v = game->objects.find(game->vehicle())) {
+                        float vy = charYaw;
+                        v->positionAt(netMs, pl, &vy);
+                        passenger = true;
+                        airborne = jumped = false;
+                        plVz = 0;
+                    }
+                }
+            }
             const w3n::TransportPose* ridePose = onlineWalk && ride.guid ? game->objects.transportPose(ride.guid) : nullptr;
             const w3n::WorldObject* rideObject = ridePose ? game->objects.find(ride.guid) : nullptr;
             const bool transportMapWait = onlineWalk && (pendingTransport.active ||
@@ -2105,7 +2185,7 @@ int main() {
                 } else {
                     dir = heldDir;
                 }
-                if (game->mover.rooted() || uiOut.blockMove || loadingWorld) dir = 0;   // dead bodies do not walk; nor does anyone under a loading screen
+                if (game->mover.rooted() || uiOut.blockMove || loadingWorld || passenger) dir = 0;   // dead bodies do not walk; nor does anyone under a loading screen
                 if (dir) {
                     const w3n::WorldObject* me = game->objects.find(game->selfGuid());
                     if (me && me->standState() != 0 && netMs - standSentMs > 1000) {
@@ -2116,7 +2196,29 @@ int main() {
                 if (dir && !airborne) game->mover.setWalk(po.walk, netMs);
                 uint32_t other = game->mover.info().flags & ~(uint32_t)w3n::MoveFlag::MaskMoving;
                 float speed = game->mover.speeds.forFlags(dir | other);
-                if (game->mover.swimming() && !ride.guid && !loadingWorld) {
+                if (passenger) {
+                    // --- in a seat: the vehicle's place is ours
+                } else if (game->mover.flying() && !ride.guid && !loadingWorld) {
+                    // --- flying (3.3.5a): fly.hpp moves us; touching down ends the flight
+                    fly::World fw;
+                    fw.floor = [&](float x, float y, float z, float* g, bool* building) { return floorQ(x, y, z, g, building); };
+                    fw.walls = [&](float fx, float fy, float z, float* tx, float* ty) { wallHit |= streamerCollideMove(fx, fy, z, tx, ty); };
+                    fly::Input fi;
+                    fi.dt = dt;
+                    memcpy(fi.pos, pl, sizeof fi.pos);
+                    fi.yaw = charYaw;
+                    fi.dir = game->mover.rooted() ? 0 : dir;
+                    fi.speed = (fi.dir & w3n::MoveFlag::Backward) ? game->mover.speeds.flightBack : game->mover.speeds.flight;
+                    fi.camPitch = cam.pitch;
+                    fi.ascend = po.ascend && !uiOut.blockJump && !game->mover.rooted();
+                    const fly::Result fr = fly::step(fw, fi);
+                    memcpy(pl, fr.pos, sizeof pl);
+                    airborne = jumped = false;
+                    plVz = 0;
+                    game->mover.setFlyPitch(fr.pitch);
+                    game->mover.setAscending(fi.ascend, netMs);
+                    if (fr.landed) game->mover.stopFly(netMs);
+                } else if (game->mover.swimming() && !ride.guid && !loadingWorld) {
                     // --- swimming (stage 5.26): swim.cpp moves us; the surface, walls and the bottom bound it
                     swim::World sw;
                     sw.floor = [&](float x, float y, float z, float* g) { return floorQ(x, y, z, g); };
@@ -2270,7 +2372,13 @@ int main() {
                     floorHeldLogged = heldNow;
                 }
                 if (loadingWorld) { haveGround = false; airborne = false; plVz = 0; }   // frozen until the ground is there
-                if (po.jump && !uiOut.blockJump && !airborne && !game->mover.rooted() && !loadingWorld) {
+                if (po.jump && !uiOut.blockJump && game->mover.canFly() && !ride.guid && !game->mover.rooted() && !loadingWorld) {
+                    // on a flying mount the jump button takes off (also out of a fall)
+                    game->mover.startFly(netMs);
+                    pl[2] += 1.5f;
+                    airborne = jumped = false;
+                    plVz = 0;
+                } else if (po.jump && !uiOut.blockJump && !airborne && !game->mover.rooted() && !loadingWorld) {
                     game->mover.update(dir, pl[0], pl[1], pl[2], charYaw, netMs);
                     game->mover.jump(netMs);
                     airborne = jumped = true;
@@ -2481,7 +2589,7 @@ int main() {
                         }
                     }
                 }
-                if (!pendingTransport.active) game->mover.update(dir, pl[0], pl[1], pl[2], charYaw, netMs);
+                if (!pendingTransport.active && !passenger) game->mover.update(dir, pl[0], pl[1], pl[2], charYaw, netMs);
                 // Sounds of the world around the character (heard from the character, facing the camera's way)
                 audio::setListener(pl[0], pl[1], pl[2], cam.yaw);
                 int inWater = game->mover.swimming() ? 2 : 0;
@@ -2786,6 +2894,7 @@ int main() {
             hi.chatBubbles = padCfg.chatBubbles;   // 6.67
             hi.selfVisible = !walk || camDist >= 0.8f;   // 6.89: our own bubble over our head, or at the top in first person
             hi.showStats = padCfg.showStats;
+            hi.meter = padCfg.meter;
             hi.fps = fps;
             hi.pingMs = g_login.latencyMs();
             hi.fading = (int)fc.fading;
@@ -2863,7 +2972,7 @@ int main() {
                 skyNextMs = nowS + 500;
                 if (!skyOpened) {
                     skyOpened = true;
-                    const bool ok = skyTab.open("sdmc:/3ds/w3dproto/sky.txt");
+                    const bool ok = skyTab.open(dataPath("sky.txt").c_str());
                     perf::event("sky: %s", ok ? "sky.txt found" : "no sky.txt (the fixed sky; run w3dconv again)");
                 }
                 {   // 6.61: the sun and the moon follow the same hour whether or not there is a sky.txt

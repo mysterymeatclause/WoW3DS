@@ -14,11 +14,19 @@
 namespace w3d {
 
 // AnimationData.dbc ids in the order they are kept (see creature_model.h).
-static const uint16_t kEssential[] = {0, 1, 4, 5, 16, 17, 18, 19, 41, 42};
+static const uint16_t kEssential[] = {0, 1, 4, 5, 16, 17, 18, 19, 41, 42, 119, 120, 229, 193, 233, 234,
+    // shooting and casting: a race model over its budget lost some, and another animation played in their place
+    29, 46, 47, 48, 49, 107, 108, 31, 32, 51, 52, 53, 54, 124, 125, 57, 58};
 const std::vector<uint16_t>& creatureAnimIds() {
     static const std::vector<uint16_t> ids = {
         // stand, move, fight, die, swim: every unit needs these
         0, 1, 4, 5, 16, 17, 18, 19, 41, 42,
+        // stealth walk and stand: near the end of the list they were over the race models' budget (no crouch)
+        119, 120,
+        // 3.3.5a: what a hovering or flying creature plays instead (val'kyr wings): FlyStand, Hover, FlyWalk, FlyRun
+        229, 193, 233, 234,
+        // the melee abilities' own swings
+        57, 58,
         // combat around them: dead pose, wounds, ready stances, backwards, strafing, stun, dodge / parry / block
         6, 9, 10, 25, 26, 27, 28, 13, 11, 12, 14, 30, 20, 21, 22, 23, 24, 36,
         // 6.87: shooting - ready / attack with a bow, a gun, a throwing weapon. They were at the end of the list and race
@@ -31,8 +39,8 @@ const std::vector<uint16_t>& creatureAnimIds() {
         // NPC life: sitting, sleeping, chairs, kneeling, talking and working
         96, 97, 98, 99, 100, 101, 102, 103, 104, 114, 115, 116, 60, 64, 65, 66, 67, 68, 34, 35, 62, 63, 61, 122, 123, 136, 138,
         // the rest of the emotes and special attacks
-        69, 70, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 113, 55, 57, 58, 59, 95,
-        119, 120, 126, 130, 127, 7, 8, 117, 118, 85, 133, 134,
+        69, 70, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 113, 55, 59, 95,
+        126, 130, 127, 7, 8, 117, 118, 85, 133, 134, 181,
         // game objects (stage 5.41): doors, gates, chests, levers: 148 Open, 149 Opened, 146 Close, 147 Closed, 145 Spawn
         // (150 Destroy and up are for destructible objects of later versions: not kept)
         148, 149, 146, 147, 145};
@@ -98,7 +106,7 @@ Influence reduceWeights(const wowee::pipeline::M2Vertex& v, size_t boneCount) {
 
 std::vector<uint8_t> buildCreatureBlob(const wowee::pipeline::M2Model& m, int maxTris,
                                        const std::function<uint32_t(const std::string&, bool)>& fixedTex,
-                                       CreatureBuildInfo& info, size_t animBudgetBytes) {
+                                       CreatureBuildInfo& info, size_t animBudgetBytes, bool keepHair) {
     using wowee::pipeline::M2Model;
     if (m.vertices.empty() || m.indices.empty() || m.batches.empty()) { info.error = "no geometry"; return {}; }
     const size_t boneCount = std::max<size_t>(1, m.bones.size());
@@ -115,6 +123,23 @@ std::vector<uint8_t> buildCreatureBlob(const wowee::pipeline::M2Model& m, int ma
         const int w = m.textureWeightLookup[b.transparencyIndex];
         if (w < 0 || (size_t)w >= m.textureWeightTracks.size()) return false;
         using namespace wowee::rendering::m2_track;
+        // 3.3.5a (M2 264) keys each sequence on its own, and one without keys is opaque: the Ent's trunk has keys in its death
+        // animation only. The first key found must not stand in for the others, so what counts is how the model stands.
+        if (m.version >= 264) {
+            const auto& track = m.textureWeightTracks[(size_t)w];
+            bool looked = false;
+            for (size_t sq = 0; sq < m.sequences.size(); ++sq) {
+                if (m.sequences[sq].id != 0 || !(m.sequences[sq].flags & 0x20)) continue;
+                const size_t at = sq < track.sequences.size() ? sq : 0;   // a track with fewer sequences repeats its first
+                const uint32_t dur = m.sequences[sq].duration;
+                for (int k = 0; k <= 8; ++k) {
+                    const float tt = (float)dur * (float)k / 8.0f;
+                    if (sampleFloat(track, (int)at, tt, tt, m.globalSequenceDurations, 1.0f) > 0.02f) return false;
+                }
+                looked = true;
+            }
+            return looked;
+        }
         const float fb = (size_t)w < m.textureWeights.size() ? m.textureWeights[(size_t)w] : 1.0f;
         const size_t ns = std::max<size_t>(1, m.sequences.size());
         for (size_t sq = 0; sq < ns; ++sq) {
@@ -213,6 +238,9 @@ std::vector<uint8_t> buildCreatureBlob(const wowee::pipeline::M2Model& m, int ma
         const float attrW[2] = {0.5f, 0.5f};
         float ratio = (float)maxTris / (float)total;
         for (auto& s : subs) {
+            // A character's hair styles (group 0) and horns / beards (groups 1-3) are thin open strips: simplifying them eats whole
+            // locks (Draenei women's styles 1 and 8). One style is drawn at a time, so they are kept as the game has them.
+            if (keepHair && s.geoset > 0 && s.geoset < 400) continue;
             size_t target = std::max<size_t>(3, (size_t)(s.idx.size() * ratio) / 3 * 3);
             std::vector<uint32_t> out(s.idx.size());
             float err = 0;
@@ -487,13 +515,22 @@ std::vector<uint8_t> buildCreatureBlob(const wowee::pipeline::M2Model& m, int ma
     // remaining ones are dropped - the order puts what every unit needs first (stand, move, fight, die).
     std::vector<int> chosen;
     std::vector<bool> essential;
+    std::vector<uint16_t> chosenId;
     for (uint16_t id : creatureAnimIds()) {
         int best = -1;
         for (size_t s = 0; s < m.sequences.size(); ++s)
             if (m.sequences[s].id == id && (best < 0 || m.sequences[s].variationIndex < m.sequences[best].variationIndex))
                 best = (int)s;
         if (best >= 0) {
-            chosen.push_back(best);
+            // 3.3.5a: an alias (flag 0x40) has no keys of its own - it stands for another sequence
+            int data = best;
+            for (int hop = 0; hop < 8 && m.version >= 264 && (m.sequences[data].flags & 0x40); ++hop) {
+                const size_t next = m.sequences[data].aliasNext;
+                if (next >= m.sequences.size() || (int)next == data) break;
+                data = (int)next;
+            }
+            chosen.push_back(data);
+            chosenId.push_back(id);
             essential.push_back(creatureAnimEssential(id));
         }
     }
@@ -529,7 +566,7 @@ std::vector<uint8_t> buildCreatureBlob(const wowee::pipeline::M2Model& m, int ma
         const auto& sq = m.sequences[chosen[c]];
         const size_t keysBefore = keys.size(), chanBefore = channels.size();
         W3dAnimSeq o{};
-        o.animId = (uint16_t)sq.id;
+        o.animId = chosenId[c];
         o.frames = frames[c];
         o.durationMs = sq.duration;
         o.moveSpeed = sq.movingSpeed;

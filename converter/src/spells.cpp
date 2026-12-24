@@ -55,7 +55,23 @@ bool DbcTable::load(const DataDir& data, const char* name) {
     if (!data.read(path, b) || b.size() < 20 || std::memcmp(b.data(), "WDBC", 4) != 0) return false;
     std::memcpy(&records, &b[4], 4); std::memcpy(&fields, &b[8], 4);
     std::memcpy(&recSize, &b[12], 4); std::memcpy(&strSize, &b[16], 4);
+    // by name and field count: these differ from every 1.12 layout
+    static const struct { const char* name; uint32_t fields; } kWotlk[] = {
+        {"Spell.dbc", 234}, {"Faction.dbc", 57}, {"TalentTab.dbc", 24}, {"SkillLine.dbc", 56}, {"TaxiNodes.dbc", 24},
+        {"SpellItemEnchantment.dbc", 38}, {"AreaTable.dbc", 36}, {"SpellRange.dbc", 40}};
+    wotlk = false;
+    for (const auto& k : kWotlk) wotlk = wotlk || (fields == k.fields && std::strcmp(name, k.name) == 0);
     return 20 + (size_t)records * recSize + strSize <= b.size();
+}
+
+SpellCols spellCols(const DbcTable& spell, int nameCol) {
+    if (spell.wotlk)
+        return {225, 1, 4, 6, 16, 28, 29, 30, 35, 36, 37, 38, 39, 40, 41, 42, 43, 46, 49, 50, 52, 60, 68, 69, 70, 71, 74, 77, 80,
+                86, 89, 92, 98, 101, 104, 107, 110, 116, 119, 136, 153, 170, 187, 212, true};
+    const uint32_t n = (uint32_t)nameCol;
+    return {1, n - 118, n - 114, n - 112, n - 107, n - 102, n - 101, n - 100, n - 95, n - 94, n - 93, n - 92, n - 91, n - 90,
+            n - 89, n - 88, n - 87, n - 84, n - 81, n - 80, n - 78, n - 70, n - 62, n - 61, n - 60, n - 59, n - 56, n - 47, n - 44,
+            n - 38, n - 35, n - 32, n - 26, n - 23, n - 20, n - 17, n - 14, n - 11, n - 8, n, n + 9, n + 18, n + 27, n + 43, false};
 }
 
 uint32_t DbcTable::u32(uint32_t r, uint32_t f) const {
@@ -84,6 +100,7 @@ std::string DbcTable::str(uint32_t r, uint32_t f) const {
 
 std::string DbcTable::loc(uint32_t r, uint32_t base, uint32_t count) const {
     // 7.14: the selected language's column, else the first non-empty one (a DBC may lack a translation).
+    if (wotlk && count == 8) count = 16;
     const int li = gameLocaleIndex();
     if (li >= 0 && (uint32_t)li < count) {
         std::string s = str(r, base + (uint32_t)li);
@@ -134,7 +151,8 @@ bool exportSpellNames(const DataDir& data, const std::string& path, bool verbose
         nameCol = 120;
         std::fprintf(stderr, "spells: name column not found by calibration, assuming 120\n");
     }
-    int rankCol = nameCol + 9;
+    const SpellCols col = spellCols(spell, nameCol);
+    const int rankCol = (int)col.rank;
 
     std::set<uint32_t> wanted;
     Table sla;   // SkillLineAbility: ID 0, SkillLine 1, Spell 2
@@ -156,7 +174,12 @@ bool exportSpellNames(const DataDir& data, const std::string& path, bool verbose
         ++n;
         // 6.40: the school of magic (1.12 Spell.dbc column 1: 1 holy, 2 fire, 3 nature, 4 frost, 5 shadow, 6 arcane; 0 physical):
         // the client picks a cast sound by it for spells the sound data knows nothing of
-        const uint32_t school = spell.u32(r, 1);
+        uint32_t school = spell.u32(r, col.school);
+        if (col.wotlk) {   // a mask: bit n is school n
+            uint32_t bit = 0;
+            for (uint32_t k = 6; k >= 1; --k) if (school & (1u << k)) bit = k;
+            school = bit;
+        }
         if (school >= 1 && school <= 6) out += "@school\t" + std::to_string(id) + "\t" + std::to_string(school) + "\n";
     }
     // Trainers (stage 5.13b) list the spells that teach (effect 36 LEARN_SPELL, the taught spell in
@@ -166,7 +189,7 @@ bool exportSpellNames(const DataDir& data, const std::string& path, bool verbose
     if (haveSla && nameCol >= 59) {
         std::unordered_map<uint32_t, uint32_t> rowOf;
         for (uint32_t r = 0; r < spell.records; ++r) rowOf[spell.u32(r, 0)] = r;
-        const uint32_t effCol = (uint32_t)nameCol - 59, trigCol = (uint32_t)nameCol - 11;
+        const uint32_t effCol = col.effect, trigCol = col.trigger;
         for (uint32_t r = 0; r < spell.records; ++r) {
             uint32_t id = spell.u32(r, 0);
             if (!id || wanted.count(id)) continue;
@@ -192,7 +215,7 @@ bool exportSpellNames(const DataDir& data, const std::string& path, bool verbose
     size_t auras = 0;
     if (nameCol >= 114) {
         std::set<uint32_t> written(wanted.begin(), wanted.end());
-        const uint32_t effCol = (uint32_t)nameCol - 59, attrCol = (uint32_t)nameCol - 114;
+        const uint32_t effCol = col.effect, attrCol = col.attr;
         for (uint32_t r = 0; r < spell.records; ++r) {
             uint32_t id = spell.u32(r, 0);
             if (!id || written.count(id) || (spell.u32(r, attrCol) & 0xC0)) continue;
@@ -244,11 +267,10 @@ bool exportSpellNames(const DataDir& data, const std::string& path, bool verbose
         Table range, radius;
         std::unordered_map<uint32_t, float> rangeOf, radiusOf;
         if (range.load(data, "SpellRange.dbc") && range.fields > 2)
-            for (uint32_t r = 0; r < range.records; ++r) rangeOf[range.u32(r, 0)] = range.f32(r, 2);
+            for (uint32_t r = 0; r < range.records; ++r) rangeOf[range.u32(r, 0)] = range.wotlk ? std::max(range.f32(r, 3), range.f32(r, 4)) : range.f32(r, 2);
         if (radius.load(data, "SpellRadius.dbc") && radius.fields > 1)
             for (uint32_t r = 0; r < radius.records; ++r) radiusOf[radius.u32(r, 0)] = radius.f32(r, 1);
-        const uint32_t tgtCol = (uint32_t)nameCol - 107, rangeCol = (uint32_t)nameCol - 84, aCol = (uint32_t)nameCol - 38,
-                       bCol = (uint32_t)nameCol - 35, radCol = (uint32_t)nameCol - 32;
+        const uint32_t tgtCol = col.targets, rangeCol = col.range, aCol = col.targetA, bCol = col.targetB, radCol = col.radius;
         auto areaAtDest = [](uint32_t t) { return t == 16 || t == 28 || t == 31 || t == 34; };
         std::string known;
         for (uint32_t r = 0; r < spell.records; ++r) {
@@ -282,13 +304,13 @@ bool exportSpellNames(const DataDir& data, const std::string& path, bool verbose
     // hand in the cast by itself (vMaNGOS Spell::CheckCast requires that slot).
     size_t itemCasts = 0;
     if (nameCol >= 114) {
-        const uint32_t tgtCol = (uint32_t)nameCol - 107, attrCol = (uint32_t)nameCol - 114, effCol = (uint32_t)nameCol - 59;
+        const uint32_t tgtCol = col.targets, attrCol = col.attr, effCol = col.effect;
         std::string known;
         for (uint32_t r = 0; r < spell.records; ++r) {
             const uint32_t id = spell.u32(r, 0);
             if (!id) continue;
-            const int32_t cls = (int32_t)spell.u32(r, (uint32_t)nameCol - 62);
-            const uint32_t sub = spell.u32(r, (uint32_t)nameCol - 61), inv = spell.u32(r, (uint32_t)nameCol - 60);
+            const int32_t cls = (int32_t)spell.u32(r, col.equipClass);
+            const uint32_t sub = spell.u32(r, col.equipSub), inv = spell.u32(r, col.equipInv);
             const bool mainHand = (spell.u32(r, attrCol) & 0x200) != 0;
             // The Targets mask is what the client uses to pick the cursor. Some item spells leave it 0 and only mark the
             // held item: their item requirements (a real class, not -1) and an enchant effect (53 permanent, 54 temporary,
@@ -316,7 +338,7 @@ bool exportSpellNames(const DataDir& data, const std::string& path, bool verbose
     // chain damage, 21 friend ...) or an unknown one are left out.
     size_t selfCasts = 0;
     if (nameCol >= 107) {
-        const uint32_t effC = (uint32_t)nameCol - 59, aC = (uint32_t)nameCol - 38, bC = (uint32_t)nameCol - 35;
+        const uint32_t effC = col.effect, aC = col.targetA, bC = col.targetB;
         auto selfKind = [](uint32_t t) {
             return t == 1 || t == 15 || t == 20 || t == 22 || t == 30 || t == 33 || t == 34 || t == 36;
         };
@@ -342,7 +364,7 @@ bool exportSpellNames(const DataDir& data, const std::string& path, bool verbose
     // selected target is an enemy or nothing.
     size_t friends = 0;
     if (nameCol >= 107) {
-        const uint32_t effC = (uint32_t)nameCol - 59, aC = (uint32_t)nameCol - 38, bC = (uint32_t)nameCol - 35;
+        const uint32_t effC = col.effect, aC = col.targetA, bC = col.targetB;
         for (uint32_t r = 0; r < spell.records; ++r) {
             const uint32_t id = spell.u32(r, 0);
             if (!id) continue;
@@ -368,8 +390,7 @@ bool exportSpellNames(const DataDir& data, const std::string& path, bool verbose
     // Attributes 6 (0x02000000 SPELL_ATTR_COOLDOWN_ON_EVENT), RecoveryTime 19, CategoryRecoveryTime 20.
     size_t cds = 0;
     if (nameCol >= 118) {
-        const uint32_t catCol = (uint32_t)nameCol - 118, attrCol = (uint32_t)nameCol - 114, recCol = (uint32_t)nameCol - 101,
-                       catRecCol = (uint32_t)nameCol - 100;
+        const uint32_t catCol = col.category, attrCol = col.attr, recCol = col.recovery, catRecCol = col.catRecovery;
         std::string known;
         for (uint32_t r = 0; r < spell.records; ++r) {
             const uint32_t id = spell.u32(r, 0), rec = spell.u32(r, recCol), catRec = spell.u32(r, catRecCol);
@@ -396,7 +417,7 @@ bool exportSpellNames(const DataDir& data, const std::string& path, bool verbose
                 const int32_t base = (int32_t)ct.u32(r, 1);
                 if (base > 0) baseOf[ct.u32(r, 0)] = (uint32_t)base;
             }
-            const uint32_t idxCol = (uint32_t)nameCol - 102;
+            const uint32_t idxCol = col.castTime;
             for (uint32_t r = 0; r < spell.records; ++r) {
                 const uint32_t id = spell.u32(r, 0);
                 auto it = baseOf.find(spell.u32(r, idxCol));
@@ -409,18 +430,67 @@ bool exportSpellNames(const DataDir& data, const std::string& path, bool verbose
             std::fprintf(stderr, "spells: SpellCastTimes.dbc not found (no cast prediction)\n");
         }
     }
+    // 3.3.5a: the animations of a spell, "@anim id precast cast" (0 = the usual casting hands): Spell.dbc SpellVisual (name - 5)
+    // -> SpellVisual.dbc PrecastKit 1 / CastKit 2 -> SpellVisualKit.dbc Anim 2 (AnimationData ids; -1 = none).
+    if (col.wotlk) {
+        DbcTable sv, svk;
+        if (sv.load(data, "SpellVisual.dbc") && svk.load(data, "SpellVisualKit.dbc") && svk.fields >= 38) {
+            std::unordered_map<uint32_t, uint32_t> kitAnim, visual;
+            for (uint32_t r = 0; r < svk.records; ++r) {
+                const uint32_t a = svk.u32(r, 2);
+                if (a && a < 1000) kitAnim[svk.u32(r, 0)] = a;
+            }
+            for (uint32_t r = 0; r < sv.records; ++r) {
+                auto at = [&](uint32_t c) { auto it = kitAnim.find(sv.u32(r, c)); return it == kitAnim.end() ? 0u : it->second; };
+                if (const uint32_t both = at(1) | at(2) << 16) visual[sv.u32(r, 0)] = both;
+            }
+            size_t anims = 0;
+            for (uint32_t r = 0; r < spell.records; ++r) {
+                auto it = visual.find(spell.u32(r, (uint32_t)nameCol - 5));
+                const uint32_t id = spell.u32(r, 0);
+                if (!id || it == visual.end()) continue;
+                out += "@anim\t" + std::to_string(id) + "\t" + std::to_string(it->second & 0xFFFF) + "\t" + std::to_string(it->second >> 16) + "\n";
+                ++anims;
+            }
+            std::printf("  spell animations: %zu\n", anims);
+        }
+    }
     // WoWVita: costs, "@cost id power amount perLevel": Spell.dbc PowerType (name-89: 0 mana, 1 rage in tenths, 2 focus,
     // 3 energy), ManaCost (name-88), ManaCostPerlevel (name-87) - the spell window shows "25 Mana"
     size_t costs = 0;
     if (nameCol >= 89) {
-        const uint32_t powCol = (uint32_t)nameCol - 89, costCol = (uint32_t)nameCol - 88, perCol = (uint32_t)nameCol - 87;
+        const uint32_t powCol = col.power, costCol = col.cost, perCol = col.costPerLevel;
         for (uint32_t r = 0; r < spell.records; ++r) {
             const uint32_t id = spell.u32(r, 0), pw = spell.u32(r, powCol), cost = spell.u32(r, costCol), per = spell.u32(r, perCol);
-            if (!id || !cost || cost > 100000 || pw > 4 || per > 1000) continue;
+            if (!id || !cost || cost > 100000 || (pw > 4 && !(col.wotlk && pw == 6)) || per > 1000) continue;   // (6: runic power, x10)
             out += "@cost\t" + std::to_string(id) + "\t" + std::to_string(pw) + "\t" + std::to_string(cost) + "\t" + std::to_string(per) + "\n";
             ++costs;
         }
         std::printf("  spell costs: %zu\n", costs);
+    }
+    // 3.3.5a: a share of the base mana ("@costpct id percent": ManaCostPercentage 204) and death knight runes
+    // ("@rune id blood unholy frost": RuneCostID 226 -> SpellRuneCost.dbc)
+    if (col.wotlk) {
+        size_t pcts = 0, runes = 0;
+        std::unordered_map<uint32_t, uint32_t> runeRow;
+        DbcTable rc;
+        if (rc.load(data, "SpellRuneCost.dbc"))
+            for (uint32_t r = 0; r < rc.records; ++r) runeRow[rc.u32(r, 0)] = r;
+        for (uint32_t r = 0; r < spell.records; ++r) {
+            const uint32_t id = spell.u32(r, 0), pw = spell.u32(r, col.power), pct = spell.u32(r, 204), rune = spell.u32(r, 226);
+            if (!id) continue;
+            if (pw == 0 && pct && pct <= 100) {
+                out += "@costpct\t" + std::to_string(id) + "\t" + std::to_string(pct) + "\n";
+                ++pcts;
+            }
+            const auto it = rune ? runeRow.find(rune) : runeRow.end();
+            if (pw != 5 || it == runeRow.end()) continue;
+            const uint32_t b = rc.u32(it->second, 1), u = rc.u32(it->second, 2), f = rc.u32(it->second, 3);
+            if ((!b && !u && !f) || b > 2 || u > 2 || f > 2) continue;
+            out += "@rune\t" + std::to_string(id) + "\t" + std::to_string(b) + "\t" + std::to_string(u) + "\t" + std::to_string(f) + "\n";
+            ++runes;
+        }
+        std::printf("  percentage costs: %zu, rune costs: %zu\n", pcts, runes);
     }
     // 6.87: auto-attack, "@combat id kind": 1 = a melee ability at an enemy (the original client turns auto-attack on with it),
     // 2 = fired with the ranged weapon (the shooting animation), 4 = SPELL_ATTR_STOP_ATTACK_TARGET (auto-attack ends).
@@ -439,7 +509,7 @@ bool exportSpellNames(const DataDir& data, const std::string& path, bool verbose
         if ((uint32_t)nameCol + 44 < spell.fields && dmgOk((uint32_t)nameCol + 44)) dmgCol = nameCol + 44;
         for (uint32_t c = (uint32_t)nameCol + 20; dmgCol < 0 && c < spell.fields; ++c)
             if (dmgOk(c)) dmgCol = (int)c;
-        const uint32_t attrCol = (uint32_t)nameCol - 114, attr2Col = (uint32_t)nameCol - 112, aCol = (uint32_t)nameCol - 38;
+        const uint32_t attrCol = col.attr, attr2Col = col.attr2, aCol = col.targetA;
         size_t melee = 0, ranged = 0, stops = 0, passives = 0;
         // 6.95: "@passive id" - SPELL_ATTR_PASSIVE spells: the book shows them but they cannot be put on a bar
         for (uint32_t r = 0; r < spell.records; ++r) {
@@ -458,7 +528,7 @@ bool exportSpellNames(const DataDir& data, const std::string& path, bool verbose
             if (!hide && nameCol >= 56) {
                 bool any = false, onlySkill = true;
                 for (uint32_t k = 0; k < 3; ++k) {
-                    const uint32_t e = spell.u32(r, (uint32_t)nameCol - 56 + k);
+                    const uint32_t e = spell.u32(r, col.wotlk ? col.effect + k : (uint32_t)nameCol - 56 + k);
                     if (!e) continue;
                     any = true;
                     if (e != 39 && e != 44 && e != 60 && e != 118) onlySkill = false;
@@ -479,7 +549,8 @@ bool exportSpellNames(const DataDir& data, const std::string& path, bool verbose
             const bool learnable = !haveSla || wanted.count(id);
             uint32_t kind = 0;
             if (learnable && dmg == 2 && atEnemy && !(attr & 0x100000)) kind |= 1;
-            if ((attr & 0x2) || dmg == 3 || (attr2 & 0x20)) kind |= 2;
+            // (3.3.5a gives DmgClass 3 to judgements, Hammer of Wrath, Thunder Clap, Shockwave ..., none fired with a weapon)
+            if ((attr & 0x2) || (dmg == 3 && !col.wotlk) || (attr2 & 0x20)) kind |= 2;
             if (learnable && (attr & 0x100000)) kind |= 4;
             if (!kind) continue;
             out += "@combat\t" + std::to_string(id) + "\t" + std::to_string(kind) + "\n";
@@ -497,8 +568,9 @@ bool exportSpellNames(const DataDir& data, const std::string& path, bool verbose
         Table rg;
         if (rg.load(data, "SpellRange.dbc") && rg.fields > 2) {
             std::unordered_map<uint32_t, std::pair<float, float>> mm;
-            for (uint32_t r = 0; r < rg.records; ++r) mm[rg.u32(r, 0)] = {rg.f32(r, 1), rg.f32(r, 2)};
-            const uint32_t rangeCol = (uint32_t)nameCol - 84;
+            for (uint32_t r = 0; r < rg.records; ++r) mm[rg.u32(r, 0)] = rg.wotlk ? std::pair<float, float>{rg.f32(r, 1), std::max(rg.f32(r, 3), rg.f32(r, 4))}
+                                              : std::pair<float, float>{rg.f32(r, 1), rg.f32(r, 2)};
+            const uint32_t rangeCol = col.range;
             for (uint32_t r = 0; r < spell.records; ++r) {
                 const uint32_t id = spell.u32(r, 0), idx = spell.u32(r, rangeCol);
                 if (!id || idx <= 2 || (haveSla && !wanted.count(id))) continue;
@@ -546,7 +618,7 @@ std::vector<std::string> availableLocales(const DataDir& data) {
     if (!spell.load(data, "Spell.dbc")) return out;
     const int nameCol = spellNameColumn(spell);
     if (nameCol < 0 || (uint32_t)nameCol >= spell.fields) return out;
-    const int cols = std::min(8, (int)(spell.fields - (uint32_t)nameCol));
+    const int cols = std::min(spell.wotlk ? 9 : 8, (int)(spell.fields - (uint32_t)nameCol));
     if (cols <= 0) return out;
     uint32_t baseRows = 0, cyrRows = 0;
     std::vector<uint32_t> diff((size_t)cols, 0);
@@ -562,11 +634,11 @@ std::vector<std::string> availableLocales(const DataDir& data) {
         }
     }
     if (baseRows) out.push_back(cyrRows * 10 > baseRows ? "ruRU" : "enUS");
-    static const char* const kOther[7] = {"koKR", "frFR", "deDE", "zhCN", "zhTW", "esES", "esMX"};
+    static const char* const kOther[8] = {"koKR", "frFR", "deDE", "zhCN", "zhTW", "esES", "esMX", "ruRU"};
     // A handful of translated names is enough (custom clients may only translate part of the data); avoid counting
     // rows where a locale column merely repeats the English fallback.
     const uint32_t need = std::max<uint32_t>(5, baseRows / 100);
-    for (int c = 1; c < cols && c <= 7; ++c)
+    for (int c = 1; c < cols && c <= 8; ++c)
         if (diff[(size_t)c] >= need) out.push_back(kOther[c - 1]);
     return out;
 }
@@ -578,6 +650,7 @@ bool exportFactions(const DataDir& data, const std::string& path, bool verbose) 
         return false;
     }
     bool haveFa = fa.load(data, "Faction.dbc") && fa.fields >= 19;
+    const uint32_t nameAt = fa.wotlk ? 23 : 19;
     std::string out = "# wow3ds factions: T id faction flags our friendly hostile enemy x4 friend x4 | "
                       "F id repIndex raceMask x4 classMask x4 base x4 flags x4 name\n";
     size_t nt = 0, nf = 0;
@@ -594,7 +667,7 @@ bool exportFactions(const DataDir& data, const std::string& path, bool verbose) 
             out += "F\t" + std::to_string(fa.u32(r, 0)) + "\t" + std::to_string((int32_t)fa.u32(r, 1));
             for (uint32_t c = 2; c < 18; ++c)
                 out += "\t" + (c >= 10 && c < 14 ? std::to_string((int32_t)fa.u32(r, c)) : std::to_string(fa.u32(r, c)));
-            std::string name = fa.loc(r, 19, 8);   // 7.14: the selected language
+            std::string name = fa.loc(r, nameAt, 8);   // 7.14: the selected language
             for (char& ch : name) if (ch == '\t' || ch == '\n' || ch == '\r') ch = ' ';
             out += "\t" + name + "\n";
             ++nf;

@@ -69,8 +69,8 @@ std::vector<InvItem> GameSession::bankItems() const {
         }
         out.push_back(it);
     };
-    for (uint8_t s = kSlotBankFirst; s < kSlotBankBagEnd; ++s) add(kBagSelf, s, guidAt(*me, UF::PLAYER_FIELD_INV_SLOT_HEAD + 2u * s));
-    for (uint8_t b = kSlotBankBagFirst; b < kSlotBankBagEnd; ++b) {
+    for (uint8_t s = kSlotBankFirst; s < UF::BANK_BAG_END; ++s) add(kBagSelf, s, guidAt(*me, UF::PLAYER_FIELD_INV_SLOT_HEAD + 2u * s));
+    for (uint8_t b = UF::BANK_ITEM_END; b < UF::BANK_BAG_END; ++b) {
         const WorldObject* bag = objects.find(guidAt(*me, UF::PLAYER_FIELD_INV_SLOT_HEAD + 2u * b));
         if (!bag || bag->type != ObjType::Container) continue;
         uint32_t n = std::min<uint32_t>(bag->field(UF::CONTAINER_FIELD_NUM_SLOTS), 36);
@@ -144,6 +144,7 @@ bool GameSession::flyTo(uint32_t node, uint32_t nowMs) {
 
 // ------------------------------------------------------------------ talents
 uint32_t GameSession::talentPoints() const {
+    if (wotlk_) return wotlkTalentPoints_;   // not an update field there
     const WorldObject* me = selfObject();
     return me ? me->field(kCharacterPoints1) : 0;
 }
@@ -184,6 +185,10 @@ void GameSession::unlearnSkill(uint32_t skill, uint32_t nowMs) {
 }
 
 int GameSession::talentRank(const Talent& t) const {
+    if (wotlk_) {   // the server lists them: a talent's lower ranks leave the spell book
+        auto it = wotlkTalents_.find(t.id);
+        return it == wotlkTalents_.end() ? 0 : it->second;
+    }
     return talents.rankOf(t, [&](uint32_t s) { return knowsSpell(s); });
 }
 
@@ -212,7 +217,14 @@ bool GameSession::learnTalent(uint32_t talentId, uint32_t nowMs) {
 
 // Bank, flight master, auctioneer and mailbox windows close 10 yd away (the original's "too far" closing).
 void GameSession::updateServices(uint32_t nowMs) {
-    if (!bank.open && !taxi.open && !auction.open && !mail.open && !stable.open) return;
+    if (barber.open) {   // walking off the chair ends it
+        const MovementInfo& at = mover.info();
+        if (!barber.seated) {
+            if (nowMs - barber.openedMs > 1500) { barber.seated = true; barber.seat[0] = at.x; barber.seat[1] = at.y; }
+        } else if ((at.x - barber.seat[0]) * (at.x - barber.seat[0]) + (at.y - barber.seat[1]) * (at.y - barber.seat[1]) > 1.0f)
+            barberLeave(nowMs);
+    }
+    if (!bank.open && !taxi.open && !auction.open && !mail.open && !stable.open && !guildBank.open) return;
     const MovementInfo& m = mover.info();
     auto far = [&](uint64_t g) {
         const WorldObject* o = objects.find(g);
@@ -223,6 +235,7 @@ void GameSession::updateServices(uint32_t nowMs) {
         return dx * dx + dy * dy + dz * dz > 10.0f * 10.0f;
     };
     if (bank.open && far(bank.npc)) closeBank();
+    if (guildBank.open && far(guildBank.object)) closeGuildBank();
     if (taxi.open && far(taxi.npc)) closeTaxi();
     if (auction.open && far(auction.npc)) closeAuction();
     if (mail.open && far(mail.box)) closeMail();
@@ -290,7 +303,7 @@ bool GameSession::handleServices(uint16_t op, const Bytes& data, uint32_t nowMs)
             TaxiWindow t;
             t.npc = r.u64();
             t.current = r.u32();
-            for (uint32_t& m : t.mask) m = r.u32();
+            for (uint32_t i = 0; i < (wotlk_ ? TaxiWindow::kWords : 8u); ++i) t.mask[i] = r.u32();
             if (r.bad) return true;
             closeGossip();
             t.open = true;

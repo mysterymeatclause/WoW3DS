@@ -59,6 +59,7 @@ void GameUi::reset() {
     questScroll_ = 0; rewardPick_ = -1; questKey_ = 0;
     logView_ = 0; logSel_ = 0; watch_.clear(); watchLoaded_ = false; watchReadyMs_ = 0; logIds_.clear();
     subBags_ = subSpells_ = subSocial_ = subSettings_ = 0;
+    gemItem_ = 0; glyphSel_ = -1;
     chatChannel_ = chatScroll_ = 0;
     phrases_ = false;
     mapMode_ = 0; mapZoom_ = 1; mapPanned_ = false; mapPickMap_ = mapPickArea_ = 0; mapUnits_ = false; mapQuests_ = true;
@@ -66,7 +67,7 @@ void GameUi::reset() {
     talentTree_ = 0; talentSel_ = -1; socialSel_ = -1;
     press_ = Press();
     drag_ = Drag();
-    bankSel_ = -1; bankMode_ = 0; taxiSel_ = -1; mailSel_ = -1; mailView_ = 0;
+    bankSel_ = -1; bankMode_ = 0; bankBag_ = 0; gbMode_ = 0; gbSel_ = -1; gbArmMs_ = 0; taxiSel_ = -1; mailSel_ = -1; mailView_ = 0;
     mailTo_.clear(); mailSubject_.clear(); mailBody_.clear(); mailMoney_ = 0; mailItem_ = -1;
     auctionMode_ = 0; auctionSel_ = -1; auctionSellItem_ = -1; auctionQuery_.clear(); auctionBid_ = auctionBuyout_ = 0;
     tradeSel_ = -1;
@@ -82,7 +83,8 @@ GameUi::Panel GameUi::panel(const w3n::GameSession& g) const {
     if (tab_ == Tab::Combat && (g.life() != w3n::Life::Alive || g.resurrectOffer.active || g.spiritHealerConfirm)) return Panel::Death;
     if (kb_.on) return Panel::Keyboard;
     if (open_ == Panel::Confirm) return Panel::Confirm;
-    if (!g.groupInviteFrom.empty() || !g.guildInviteFrom.empty() || g.duel.challenged || g.duel.asked) return Panel::Invite;
+    if (!g.groupInviteFrom.empty() || !g.guildInviteFrom.empty() || !g.arenaInviteFrom.empty() || g.duel.challenged || g.duel.asked || asksRaid(g)) return Panel::Invite;
+    if (g.lfg.answerProposal || g.lfg.answerRoles || (g.lfg.boot.inProgress && !g.lfg.boot.voted) || bgAsks(g)) return Panel::Prompt;
     if (!g.lootRolls.empty()) return Panel::Roll;   // 6.88: a group loot roll waits for our choice (touch only: a key could roll by mistake)
     if (g.trade.phase != w3n::TradeState::Phase::None) return Panel::Trade;
     if (g.lootWindow.open) return Panel::Loot;
@@ -92,6 +94,8 @@ GameUi::Panel GameUi::panel(const w3n::GameSession& g) const {
     if (g.trainer.open) return Panel::Trainer;
     if (g.binderConfirm) return Panel::Binder;
     if (g.bank.open) return Panel::Bank;
+    if (g.guildBank.open) return Panel::GuildBank;
+    if (g.barber.open) return Panel::Barber;
     if (g.taxi.open) return Panel::Taxi;
     if (g.stable.open) return Panel::Stable;
     if (g.mail.open) return Panel::Mail;
@@ -121,7 +125,8 @@ void GameUi::setTab(Tab t) {
         if (t == Tab::Bags && tab_ != Tab::Bags) subBags_ = 0;
         tab_ = t;
     }
-    if (open_ == Panel::Menu || open_ == Panel::Context || open_ == Panel::Buffs || open_ == Panel::Pet) open_ = Panel::Tabs;
+    if (open_ == Panel::Menu || open_ == Panel::Context || open_ == Panel::Buffs || open_ == Panel::Pet ||
+        open_ == Panel::Calendar) open_ = Panel::Tabs;
     dirty_ = true;
 }
 
@@ -138,6 +143,12 @@ void GameUi::autoTabs(w3n::GameSession& g, const Input& in) {
     else if (g.wipeNpc != wipeAsked_ && open_ != Panel::Confirm) {
         wipeAsked_ = g.wipeNpc;   // WoWVita: the class trainer's talent reset waits for a yes (online)
         confirm(std::string(tr("Reset all talents for ", "Сбросить таланты за ")) + w3n::moneyText(g.wipeCost) + "?", Act::TalentWipe, 0);
+    }
+    const bool aboard = g.vehicle() != 0;   // 3.3.5a: the vehicle's buttons are on the combat page
+    if (aboard != wasAboard_) {
+        wasAboard_ = aboard;
+        if (aboard && !pinned_ && panel(g) == Panel::Tabs && tab_ != Tab::Combat) setTab(Tab::Combat);
+        dirty_ = true;
     }
     const bool combat = g.inCombat();
     if (combat == wasInCombat_) return;
@@ -219,7 +230,8 @@ std::vector<uint32_t> GameUi::bookSpells(const w3n::GameSession& g) const {
     // with the weapon in hand; only judged when the pack has the icons at all
     const bool judge = ui::assets().iconCount() > 0;
     for (uint32_t s : g.spells)
-        if (g.spellNames.known(s) && s != w3n::kSpellAttack && !g.spellNames.hidden(s) &&
+        if (g.spellNames.known(s) && s != w3n::kSpellAttack && !g.spellNames.hidden(s) && !w3n::notInBook(s) &&
+            g.spellNames.name(s).find("(DND)") == std::string::npos &&   // (the game data's own "do not display")
             (!judge || ui::assets().spellIcon(s).ok() || w3n::weaponSwingSpell(g.spellNames, s) ||
              (g.spellNames.combat(s) & w3n::SpellNames::kCombatRanged)))
             out.push_back(s);
@@ -236,7 +248,7 @@ uint64_t GameUi::cycleUnits(const w3n::GameSession& g, const Input& in, bool ene
     struct C { float key; uint64_t guid; };
     std::vector<C> c;
     for (auto& [guid, o] : g.objects.all()) {
-        if (o.self || !o.hasPos || !o.isUnitLike() || o.dead()) continue;
+        if (o.self || !o.hasPos || !o.isUnitLike() || o.dead() || g.hiddenUnit(o)) continue;
         if (enemies != g.enemyLike(o)) continue;
         float p[3];
         o.positionAt(in.nowMs, p);
@@ -256,7 +268,7 @@ uint64_t GameUi::aimUnit(const w3n::GameSession& g, const Input& in, float yaw, 
     uint64_t best = 0;
     float bestKey = 1e9f;
     for (auto& [guid, o] : g.objects.all()) {
-        if (o.self || !o.hasPos || !o.isUnitLike() || o.dead()) continue;
+        if (o.self || !o.hasPos || !o.isUnitLike() || o.dead() || g.hiddenUnit(o)) continue;
         if (enemies != g.enemyLike(o)) continue;
         float p[3];
         o.positionAt(in.nowMs, p);
@@ -450,7 +462,10 @@ void GameUi::interactAction(w3n::GameSession& g, const Input& in, Output& out) {
         if (g.duel.challenged) g.answerDuel(true, in.nowMs);
         else if (g.duel.asked) return;   // (our own challenge: only Cancel)
         else if (!g.groupInviteFrom.empty()) g.answerGroupInvite(true, in.nowMs);
-        else g.answerGuildInvite(true, in.nowMs);
+        else if (!g.guildInviteFrom.empty()) g.answerGuildInvite(true, in.nowMs);
+        else if (!g.arenaInviteFrom.empty()) g.answerArenaInvite(true, in.nowMs);
+        else if (g.summon.active) g.answerSummon(true, in.nowMs);
+        else g.answerReadyCheck(true, in.nowMs);
         return;
     }
     if (p == Panel::Confirm) { doAction(g, in, Act::ConfirmYes, 0, out); return; }
@@ -510,15 +525,20 @@ void GameUi::cancelAction(w3n::GameSession& g, const Input& in) {
         open_ = Panel::Tabs;
         return;
     }
-    if (p == Panel::Pet) { if (petFeedList_) petFeedList_ = false; else open_ = Panel::Tabs; return; }
+    if (p == Panel::Pet) { if (petTalView_) petTalView_ = false; else if (petFeedList_) petFeedList_ = false; else open_ = Panel::Tabs; return; }
+    if (p == Panel::Barber) { g.barberLeave(in.nowMs); return; }
     if (p == Panel::Stable) { g.closeStable(); return; }
+    if (p == Panel::Calendar) { if (calView_) { calView_ = 0; page_ = 0; } else open_ = Panel::Tabs; return; }
     if (phrases_) { phrases_ = false; return; }
     if (p == Panel::Loot) { g.closeLoot(in.nowMs); return; }
     if (p == Panel::Quest) { g.closeQuestDialog(in.nowMs); return; }
     if (p == Panel::Invite) {
         if (g.duel.challenged || g.duel.asked) g.answerDuel(false, in.nowMs);
         else if (!g.groupInviteFrom.empty()) g.answerGroupInvite(false, in.nowMs);
-        else g.answerGuildInvite(false, in.nowMs);
+        else if (!g.guildInviteFrom.empty()) g.answerGuildInvite(false, in.nowMs);
+        else if (!g.arenaInviteFrom.empty()) g.answerArenaInvite(false, in.nowMs);
+        else if (g.summon.active) g.answerSummon(false, in.nowMs);
+        else g.answerReadyCheck(false, in.nowMs);
         return;
     }
     if (p == Panel::Trade) {
@@ -530,6 +550,7 @@ void GameUi::cancelAction(w3n::GameSession& g, const Input& in) {
     if (p == Panel::Trainer) { g.closeTrainer(); return; }
     if (p == Panel::Binder) { g.binderConfirm = 0; return; }
     if (p == Panel::Bank) { g.closeBank(); return; }
+    if (p == Panel::GuildBank) { if (gbMode_) gbMode_ = 0; else g.closeGuildBank(); return; }
     if (p == Panel::Taxi) { g.closeTaxi(); return; }
     if (p == Panel::Mail) { if (mailView_) mailView_ = 0; else g.closeMail(); return; }
     if (p == Panel::Auction) { g.closeAuction(); return; }
@@ -680,6 +701,7 @@ GameUi::Output GameUi::update(w3n::GameSession& g, const Input& in, bool walking
     clicked_ = false;
     syncWatch(g, in);
     Output out = updateInner(g, in, walking);
+    if (rpSave_) { rpSave_ = false; out.rpChanged = true; }
     updatePlace(g, in, out);   // UI stage 10: the ground spell's ring follows the C-Stick
     soundEvents(g, in, out);
     return out;
@@ -785,7 +807,7 @@ void GameUi::soundEvents(w3n::GameSession& g, const Input& in, Output& out) {
     auto panelSound = [](Panel q, bool open) -> const char* {
         switch (q) {
             case Panel::Vendor: case Panel::Gossip: case Panel::Quest: case Panel::Trainer: case Panel::Binder:
-            case Panel::Bank: case Panel::Taxi: case Panel::Mail: case Panel::Trade:
+            case Panel::Bank: case Panel::GuildBank: case Panel::Taxi: case Panel::Mail: case Panel::Trade:
                 return open ? "npcopen" : "npcclose";
             case Panel::Auction: return open ? "auctionopen" : "auctionclose";
             case Panel::Menu: case Panel::Settings: return open ? "open" : "close";
@@ -837,10 +859,10 @@ GameUi::Output GameUi::updateInner(w3n::GameSession& g, const Input& in, bool wa
         if (key != questKey_) { questKey_ = key; questScroll_ = 0; rewardPick_ = -1; dirty_ = true; }
     }
     {   // stage-6 windows start fresh for every NPC / object
-        uint64_t w = g.bank.open ? g.bank.npc : g.taxi.open ? g.taxi.npc : g.mail.open ? g.mail.box : g.auction.open ? g.auction.npc : 0;
+        uint64_t w = g.guildBank.open ? g.guildBank.object : g.bank.open ? g.bank.npc : g.taxi.open ? g.taxi.npc : g.mail.open ? g.mail.box : g.auction.open ? g.auction.npc : 0;
         if (w != windowNpc_) {
             windowNpc_ = w;
-            bankSel_ = -1; bankMode_ = 0; taxiSel_ = -1; mailSel_ = -1; mailView_ = 0; auctionMode_ = 0; auctionSel_ = -1;
+            bankSel_ = -1; bankMode_ = 0; bankBag_ = 0; gbMode_ = 0; gbSel_ = -1; gbArmMs_ = 0; taxiSel_ = -1; mailSel_ = -1; mailView_ = 0; auctionMode_ = 0; auctionSel_ = -1;
             auctionSellItem_ = -1; page_ = 0;
             if (g.auction.open) g.listOwnAuctions(in.nowMs);
             dirty_ = true;
@@ -887,7 +909,7 @@ GameUi::Output GameUi::updateInner(w3n::GameSession& g, const Input& in, bool wa
         else if (!new3ds && pnl == Panel::Quest) { g.closeQuestDialog(in.nowMs); out.blockJump = true; }
         else if (!new3ds && pnl == Panel::Vendor) { g.closeVendor(); out.blockJump = true; }
         else if (!new3ds && pnl == Panel::Trainer) { g.closeTrainer(); out.blockJump = true; }
-        else if (!new3ds && pnl == Panel::Invite) { g.answerGroupInvite(false, in.nowMs); out.blockJump = true; }
+        else if (!new3ds && pnl == Panel::Invite) { cancelAction(g, in); out.blockJump = true; }
         if (life == w3n::Life::Dead) out.blockJump = true;
         dirty_ = true;
     }
@@ -1000,15 +1022,21 @@ void GameUi::doAction(w3n::GameSession& g, const Input& in, Act act, int arg, Ou
         case Act::SubView:
             bindArmed_ = false;
             useOnPick_ = false; useOnSpell_ = 0;
+            gemItem_ = 0; glyphSel_ = -1;
+            setsView_ = false; setPick_ = -1;
             if (tab_ == Tab::Bags && arg == 10) cycleBagFilter(g);   // 6.95: the bag chip
             else if (tab_ == Tab::Bags) { subBags_ = arg; selected_ = page_ = 0; }
             else if (tab_ == Tab::Spells) { subSpells_ = arg; page_ = 0; talentSel_ = -1; skillSel_ = 0; craftPick_ = false; }
             else if (tab_ == Tab::Social) {
                 subSocial_ = arg; socialSel_ = -1; page_ = 0;
+                if (groupView_ == kGroupBrowser) g.raidSearchStop(now);
+                groupView_ = kGroupMembers; browseEntry_ = 0; arenaView_ = 0;
+                guildManage_ = false;
                 if (arg == 1) g.requestGuildRoster(now);
                 if (arg >= 2 && !g.friendsSeen) g.requestFriendList(now);
             } else if (tab_ == Tab::Settings) subSettings_ = arg;
             else if (tab_ == Tab::Quests) { logView_ = arg; page_ = 0; }
+            if (tab_ == Tab::Social && arg == 4) g.lfgRefresh(now);
             break;
         case Act::TargetUnit:
             if (arg >= 0 && arg < (int)rows_.size() && rows_[arg]) g.setTarget(rows_[arg], now);
@@ -1037,7 +1065,11 @@ void GameUi::doAction(w3n::GameSession& g, const Input& in, Act act, int arg, Ou
         }
         case Act::HealerYes: g.acceptSpiritHealer(now); break;
         case Act::HealerNo: g.spiritHealerConfirm = 0; break;
-        case Act::LootItem: g.takeLoot((size_t)arg, now); break;
+        case Act::LootItem:
+            if (arg >= 0 && arg < (int)g.lootWindow.items.size() && g.lootWindow.items[(size_t)arg].master)
+                lootGive_ = g.lootWindow.items[(size_t)arg].slot;   // the master looter picks who gets it
+            else g.takeLoot((size_t)arg, now);
+            break;
         case Act::LootMoney: g.takeLootMoney(now); break;
         case Act::LootAll: g.takeAllLoot(now); break;
         case Act::LootClose: g.closeLoot(now); break;
@@ -1107,12 +1139,18 @@ void GameUi::doAction(w3n::GameSession& g, const Input& in, Act act, int arg, Ou
         case Act::InviteYes:
             if (g.duel.challenged) g.answerDuel(true, now);
             else if (!g.groupInviteFrom.empty()) g.answerGroupInvite(true, now);
-            else g.answerGuildInvite(true, now);
+            else if (!g.guildInviteFrom.empty()) g.answerGuildInvite(true, now);
+            else if (!g.arenaInviteFrom.empty()) g.answerArenaInvite(true, now);
+            else if (g.summon.active) g.answerSummon(true, now);
+            else g.answerReadyCheck(true, now);
             break;
         case Act::InviteNo:
             if (g.duel.challenged || g.duel.asked) g.answerDuel(false, now);
             else if (!g.groupInviteFrom.empty()) g.answerGroupInvite(false, now);
-            else g.answerGuildInvite(false, now);
+            else if (!g.guildInviteFrom.empty()) g.answerGuildInvite(false, now);
+            else if (!g.arenaInviteFrom.empty()) g.answerArenaInvite(false, now);
+            else if (g.summon.active) g.answerSummon(false, now);
+            else g.answerReadyCheck(false, now);
             break;
         case Act::InspectSlot: {
             Button b{};
@@ -1193,6 +1231,96 @@ void GameUi::doAction(w3n::GameSession& g, const Input& in, Act act, int arg, Ou
         }
         case Act::LogBack: logView_ = 0; page_ = 0; break;
         case Act::LogReputation: logView_ = 2; page_ = 0; break;
+        // ---- achievements and dungeon finder (3.3.5a)
+        case Act::LogAchievements: logView_ = 3; achCat_ = achPick_ = 0; page_ = 0; achStats_ = false; break;
+        case Act::AchCat: achCat_ = (uint32_t)arg; page_ = 0; break;
+        case Act::AchPick: achPick_ = (uint32_t)arg; page_ = 0; break;
+        case Act::AchBack: {
+            if (achPick_) achPick_ = 0;
+            else {
+                const w3n::AchievementTable::Category* c = g.achievementTable.category(achCat_);
+                achCat_ = c && c->parent > 0 && !(achStats_ && c->parent == 1) ? (uint32_t)c->parent : 0;
+            }
+            page_ = 0;
+            break;
+        }
+        case Act::LfgRole: lfgRoles_ ^= (uint8_t)arg; break;
+        case Act::LfgToggle: {
+            const uint32_t e = (uint32_t)arg;
+            auto it = std::find(lfgPicked_.begin(), lfgPicked_.end(), e);
+            if (it != lfgPicked_.end()) { lfgPicked_.erase(it); break; }
+            // a random dungeon is chosen alone
+            if ((e >> 24) == 6 || (!lfgPicked_.empty() && (lfgPicked_[0] >> 24) == 6)) lfgPicked_.clear();
+            lfgPicked_.push_back(e);
+            break;
+        }
+        case Act::LfgQueue: {
+            const std::vector<uint32_t> can = g.dungeonChoices();
+            std::vector<uint32_t> ask;
+            for (uint32_t e : lfgPicked_)
+                if (std::find(can.begin(), can.end(), e) != can.end()) ask.push_back(e);
+            if (ask.empty() || !lfgRoles_) { hint(tr("Choose a role and a dungeon.", "Выберите роль и подземелье."), now); break; }
+            g.lfgJoin(lfgRoles_, ask, now);
+            break;
+        }
+        case Act::LfgLeave: g.lfgLeave(now); break;
+        case Act::LfgTeleport: g.lfgTeleport(arg != 0, now); break;
+        case Act::LfgSetRoles:
+            if (arg && !lfgRoles_) break;
+            g.lfgSetRoles(arg ? lfgRoles_ : 0, now);
+            break;
+        case Act::LfgAnswer: g.lfgAnswer(arg != 0, now); break;
+        case Act::LfgVote: g.lfgVote(arg != 0, now); break;
+        case Act::BgQueue: g.bgJoin((uint32_t)arg, bgGroup_, now); break;
+        case Act::BgGroup: bgGroup_ = !bgGroup_; break;
+        case Act::ArenaPage:
+            if (arg && !arenaView_) g.arenaRefresh(now);
+            arenaView_ = arg; arenaPick_ = -1; arenaArm_ = -1; page_ = 0;
+            break;
+        case Act::ArenaPick:   // below 0: a team slot; else a member of its roster
+            if (arg < 0) arenaSlot_ = -1 - arg;
+            else { arenaPick_ = arenaPick_ == arg ? -1 : arg; arenaArm_ = -1; }
+            break;
+        case Act::ArenaQueue: g.arenaJoin(arenaSlot_, arg != 0, now); break;
+        case Act::ArenaDo: {
+            const w3n::ArenaCmd cmd = (w3n::ArenaCmd)arg;
+            const uint32_t team = g.arenaTeamField(arenaSlot_, 0);
+            const w3n::ArenaTeam* t = g.arenaTeam(arenaSlot_);
+            const std::string who = t && arenaPick_ >= 0 && arenaPick_ < (int)t->members.size() ? t->members[arenaPick_].name : std::string();
+            if (cmd == w3n::ArenaCmd::Invite) {
+                askText(in, tr("Name of the player to invite", "Кого пригласить"), "", false,
+                        [team](w3n::GameSession& gg, uint32_t n, const std::string& v) { gg.arenaTeamCommand(w3n::ArenaCmd::Invite, team, v, n); }, 12);
+                break;
+            }
+            if (arenaArm_ != arg || now - arenaArmMs_ >= 4000) { arenaArm_ = arg; arenaArmMs_ = now; break; }   // twice, to be sure
+            arenaArm_ = -1;
+            g.arenaTeamCommand(cmd, team, who, now);
+            arenaPick_ = -1;
+            if (cmd == w3n::ArenaCmd::Leave || cmd == w3n::ArenaCmd::Disband) arenaView_ = 1;
+            break;
+        }
+        case Act::BgBoard: bgBoard_ = arg != 0; page_ = 0; bgAskedMs_ = 0; break;
+        case Act::BgColumn: bgHealing_ = !bgHealing_; page_ = 0; break;
+        case Act::BgLeave:   // while the match runs, a second tap confirms (leaving early makes us a deserter)
+            if (!g.bg.ended && (!bgLeaveArmedMs_ || now - bgLeaveArmedMs_ > 4000)) { bgLeaveArmedMs_ = now ? now : 1; break; }
+            bgLeaveArmedMs_ = 0;
+            g.bgLeave(now);
+            break;
+        case Act::BgPort: g.bgPort((size_t)(arg / 2), (arg & 1) != 0, now); break;
+        case Act::BgLater: {
+            const int i = g.bg.invited();
+            if (i >= 0) bgLater_ = g.bg.slots[i].inviteEndMs;
+            break;
+        }
+        case Act::Rp: rpAction(g, in, out, arg); break;
+        case Act::Meter:
+            if (arg == 0 || arg == 1) meterView_ = arg == 1;
+            else if (arg == 2) meterHeal_ = !meterHeal_;
+            else if (arg == 3) meterSession_ = !meterSession_;
+            else if (arg == 4) g.meter.reset();
+            else if (arg == 5 && in.cfg) { in.cfg->meter = !in.cfg->meter; out.configChanged = true; }
+            page_ = 0;
+            break;
         case Act::TrackQuest: {
             std::vector<w3n::QuestLogEntry> log = g.questLog();
             if (logSel_ >= 0 && logSel_ < (int)log.size()) {
@@ -1282,9 +1410,76 @@ void GameUi::doAction(w3n::GameSession& g, const Input& in, Act act, int arg, Ou
                 case 13: out.characters = true; break;
                 case 10: setTab(Tab::Map); break;
                 case 11: setTab(Tab::Social); break;
-                case 12: open_ = Panel::Pet; petFeedList_ = false; petSel_ = -1; break;
+                case 12: open_ = Panel::Pet; petFeedList_ = false; petSel_ = -1; petTalView_ = false; break;
+                case 14: openRp(g, g.selfGuid(), now); break;
+                case 15: open_ = Panel::Calendar; calView_ = 0; page_ = 0; g.calendarRequest(now); break;
             }
             selected_ = page_ = 0;
+            break;
+        case Act::DiffDungeon: g.setDungeonDifficulty((uint8_t)arg, now); break;
+        case Act::DiffRaid: g.setRaidDifficulty((uint8_t)arg, now); break;
+        case Act::ResetInst: g.resetInstances(now); break;
+        case Act::SelfRes: g.selfResurrect(now); break;
+        case Act::ShowHelm: g.showHelm(arg != 0, now); break;    // arg: it is hidden now
+        case Act::ShowCloak: g.showCloak(arg != 0, now); break;
+        case Act::SpecSwitch: g.switchSpec(now); break;
+        case Act::InspectAch:
+            inspectAch_ = arg != 0;
+            page_ = 0;
+            if (arg) g.inspectAchievements(inspect_, now);
+            break;
+        case Act::GuildManage:
+            guildManage_ = arg != 0 && socialSel_ >= 0 && socialSel_ < (int)g.guild.members.size();
+            if (guildManage_) guildPick_ = g.guild.members[(size_t)socialSel_].guid;
+            guildArm_ = -1;
+            break;
+        case Act::EquipSets: setsView_ = arg != 0; setPick_ = -1; page_ = 0; setArmMs_ = 0; break;
+        case Act::SetPick: setPick_ = arg; setArmMs_ = 0; break;
+        case Act::SetWear: if (setPick_ >= 0) g.useEquipSet((uint32_t)setPick_, now); break;
+        case Act::SetSave: {   // 0: what is worn goes into the picked set; 1: a new set, named on the keyboard
+            if (arg == 0 && setPick_ >= 0) g.saveEquipSet(setPick_, "", now);
+            else if (arg == 1)
+                askText(in, tr("Name of the set", "Название набора"), "", false,
+                        [](w3n::GameSession& gg, uint32_t n, const std::string& text) { gg.saveEquipSet(-1, text, n); }, 31);
+            break;
+        }
+        case Act::SetDelete:   // twice, to be sure
+            if (setPick_ < 0) break;
+            if (!setArmMs_ || now - setArmMs_ >= 4000) { setArmMs_ = now ? now : 1; break; }
+            g.deleteEquipSet((uint32_t)setPick_, now);
+            setPick_ = -1; setArmMs_ = 0;
+            break;
+        case Act::GuildMotd:
+            askText(in, tr("Guild message of the day", "Сообщение дня гильдии"), g.guild.motd, false,
+                    [](w3n::GameSession& gg, uint32_t n, const std::string& text) { gg.guildCommand(w3n::GuildCmd::Motd, "", text, n); }, 127);
+            break;
+        case Act::GuildCommand: {
+            const w3n::GuildMember* m = nullptr;
+            for (const w3n::GuildMember& x : g.guild.members)
+                if (x.guid == guildPick_) m = &x;
+            if (!m) break;
+            const w3n::GuildCmd cmd = (w3n::GuildCmd)arg;
+            const std::string nm = m->name;
+            if (cmd == w3n::GuildCmd::PublicNote || cmd == w3n::GuildCmd::OfficerNote) {
+                askText(in, std::string(tr("Note for ", "Заметка: ")) + nm, cmd == w3n::GuildCmd::PublicNote ? m->note : std::string(), false,
+                        [cmd, nm](w3n::GameSession& gg, uint32_t n, const std::string& text) { gg.guildCommand(cmd, nm, text, n); }, 31);
+                break;
+            }
+            if (cmd == w3n::GuildCmd::Remove || cmd == w3n::GuildCmd::Leader) {   // twice, to be sure
+                if (guildArm_ != arg || now - guildArmMs_ >= 4000) { guildArm_ = arg; guildArmMs_ = now; break; }
+                guildManage_ = false;
+                socialSel_ = -1;
+            }
+            guildArm_ = -1;
+            g.guildCommand(cmd, nm, "", now);
+            break;
+        }
+        case Act::StatsToggle: achStats_ = arg != 0; achCat_ = achPick_ = 0; page_ = 0; break;
+        case Act::GroupView: case Act::ReadyAsk: case Act::ToRaid: case Act::Assist: case Act::RaidMove: case Act::LootRule:
+        case Act::LootQuality: case Act::LootMaster: case Act::LootGive: case Act::KickReason: case Act::MarkMenu: case Act::MarkPick:
+        case Act::Browse: case Act::BrowsePick: case Act::BrowseList: case Act::BrowseInvite: case Act::BrowseWhisper:
+        case Act::BrowseComment:
+            raidAction(g, in, act, arg);
             break;
         case Act::ContextItem:
             open_ = Panel::Tabs;
@@ -1303,6 +1498,7 @@ void GameUi::doAction(w3n::GameSession& g, const Input& in, Act act, int arg, Ou
                     break;
                 }
                 case 4: g.setTarget(0, now); break;
+                case 17: openRp(g, g.target(), now); break;
                 case 5: case 6: case 7: {   // stage 5.17: party
                     const w3n::WorldObject* t = g.objects.find(g.target());
                     std::string nm = t ? (t->name.empty() ? g.objects.nameOf(t->guid) : t->name) : std::string();
@@ -1582,7 +1778,8 @@ void GameUi::doAction(w3n::GameSession& g, const Input& in, Act act, int arg, Ou
         case Act::GuildAccept: g.answerGuildInvite(true, now); break;
         case Act::GuildDecline: g.answerGuildInvite(false, now); break;
         // ---- bank (UI stage 6)
-        case Act::BankMode: bankMode_ = arg; bankSel_ = -1; page_ = 0; break;
+        case Act::BankMode: bankMode_ = arg; bankBag_ = 0; bankSel_ = -1; page_ = 0; break;
+        case Act::BankBag: bankBag_ = bankBag_ == arg ? 0 : arg; bankMode_ = 0; bankSel_ = -1; page_ = 0; break;
         case Act::BankPick: bankSel_ = arg; break;
         case Act::BankDeposit: {
             std::vector<w3n::InvItem> items = sellable(g);
@@ -1599,10 +1796,112 @@ void GameUi::doAction(w3n::GameSession& g, const Input& in, Act act, int arg, Ou
             g.buyBankSlot(now);
             break;
         case Act::BankClose: g.closeBank(); break;
+        // ---- guild vault (3.3.5a)
+        case Act::GbTab: gbMode_ = 0; gbSel_ = -1; page_ = 0; g.guildBankShowTab((uint8_t)arg, now); break;
+        case Act::GbMode: gbMode_ = arg; gbSel_ = -1; page_ = 0; gbArmMs_ = 0;
+            if (arg == 3) g.guildBankQueryLog(gbMoneyLog_ ? 6 : g.guildBank.tab, now);
+            break;
+        case Act::GbPick: gbSel_ = arg; break;
+        case Act::GbWithdraw: if (gbSel_ >= 0) { g.guildBankWithdraw((uint8_t)gbSel_, now); gbSel_ = -1; } break;
+        case Act::GbDeposit: {
+            std::vector<w3n::InvItem> items = sellable(g);
+            if (gbSel_ >= 0 && gbSel_ < (int)items.size()) { g.guildBankDeposit(items[gbSel_], now); gbSel_ = -1; }
+            break;
+        }
+        case Act::GbGold: {   // arg 1: put in, 0: take out
+            const bool putIn = arg != 0;
+            askText(in, putIn ? tr("Gold to put in (whole gold)", "Сколько золота положить") : tr("Gold to take out (whole gold)", "Сколько золота взять"), "", true,
+                    [putIn](w3n::GameSession& gg, uint32_t n, const std::string& v) {
+                        const unsigned long gold = strtoul(v.c_str(), nullptr, 10);
+                        if (gold && gold < 200000) gg.guildBankMoney((uint32_t)gold * 10000u, putIn, n);
+                    });
+            break;
+        }
+        case Act::GbBuy:   // twice, to be sure
+            if (!gbArmMs_ || now - gbArmMs_ >= 4000) { gbArmMs_ = now ? now : 1; break; }
+            gbArmMs_ = 0;
+            gbMode_ = 0;
+            g.guildBankBuyTab(now);
+            break;
+        case Act::GbRename: {
+            const uint8_t tab = g.guildBank.tab;
+            if (tab < g.guildBank.tabs.size())
+                askText(in, tr("Name of the tab", "Название вкладки"), g.guildBank.tabs[tab].name, false,
+                        [tab](w3n::GameSession& gg, uint32_t n, const std::string& v) { gg.guildBankRenameTab(tab, v, n); }, 16);
+            break;
+        }
+        case Act::GbLog: gbMoneyLog_ = arg != 0; page_ = 0; g.guildBankQueryLog(gbMoneyLog_ ? 6 : g.guildBank.tab, now); break;
+        case Act::GbClose: g.closeGuildBank(); break;
+        case Act::CalView: case Act::CalPick: case Act::CalAnswer: case Act::CalDelete: case Act::CalInvite:
+        case Act::CalField: case Act::CalCreate: calendarAction(g, in, act, arg); break;
+        case Act::BarberStep: g.barberStep(arg / 2, (arg & 1) ? 1 : -1); break;
+        case Act::BarberPay: g.barberApply(now); break;
+        case Act::BarberExit: g.barberLeave(now); break;
+        case Act::TitlesView: logView_ = arg ? 4 : 3; page_ = 0; break;
+        case Act::TitleSet: g.setTitle((uint32_t)arg, now); break;
+        case Act::PetTalents: petTalView_ = arg != 0; petTalSel_ = 0; petFeedList_ = false; break;
+        case Act::PetTalPick: petTalSel_ = arg; break;
+        case Act::PetTalLearn: g.learnPetTalent((uint32_t)petTalSel_, now); break;
         // ---- flight master (UI stage 6)
         case Act::TaxiPick: taxiSel_ = arg; break;
         case Act::TaxiFly: if (taxiSel_ > 0) g.flyTo((uint32_t)taxiSel_, now); break;
         case Act::TaxiClose: g.closeTaxi(); break;
+        // ---- sockets and glyphs (3.3.5a)
+        case Act::GemOpen: {
+            std::vector<w3n::InvItem> items = listed(g);
+            if (selected_ < 0 || selected_ >= (int)items.size()) break;
+            gemItem_ = items[selected_].guid;
+            gemChoice_[0] = gemChoice_[1] = gemChoice_[2] = 0;
+            gemPick_ = -1;
+            page_ = 0;
+            break;
+        }
+        case Act::GemSocket: gemPick_ = arg; gemChoice_[arg % 3] = 0; page_ = 0; break;
+        case Act::GemChoose:
+            for (const w3n::InvItem& it : g.inventory()) {
+                if (it.guid != gemItem_ || gemPick_ < 0 || gemPick_ > 2) continue;
+                uint8_t color[3];
+                socketColors(g, it, color);
+                const std::vector<w3n::InvItem> gems = gemsFor(g, color[gemPick_]);
+                if (arg >= 0 && arg < (int)gems.size()) gemChoice_[gemPick_] = gems[arg].guid;
+                break;
+            }
+            gemPick_ = -1;
+            page_ = 0;
+            break;
+        case Act::GemInsert: {
+            bool replaces = false;
+            for (const w3n::InvItem& it : g.inventory())
+                for (int k = 0; it.guid == gemItem_ && k < 3; ++k) replaces = replaces || (gemChoice_[k] && it.enchant[2 + k].id);
+            if (replaces && !confirmed_) { confirm(tr("Replace the gem? The old one is destroyed.", "Заменить камень? Старый будет уничтожен."), Act::GemInsert, 0); break; }
+            if (g.socketGems(gemItem_, gemChoice_, now)) gemChoice_[0] = gemChoice_[1] = gemChoice_[2] = 0;
+            break;
+        }
+        case Act::GemBack:
+            if (gemPick_ >= 0) gemPick_ = -1;
+            else gemItem_ = 0;
+            page_ = 0;
+            break;
+        case Act::GlyphPick: glyphSel_ = arg; page_ = 0; break;
+        case Act::GlyphUse: {
+            const std::vector<w3n::InvItem> items = glyphsFor(g, glyphSel_);
+            if (arg < 0 || arg >= (int)items.size()) break;
+            if (g.glyphIn(glyphSel_) && !confirmed_) { confirm(tr("Replace the glyph? The old one is destroyed.", "Заменить символ? Старый будет уничтожен."), Act::GlyphUse, arg); break; }
+            g.useGlyph(items[arg], glyphSel_, now);
+            break;
+        }
+        case Act::GlyphRemove:
+            if (!confirmed_) { confirm(tr("Remove this glyph? It is destroyed.", "Убрать символ? Он будет уничтожен."), Act::GlyphRemove, 0); break; }
+            g.removeGlyph(glyphSel_, now);
+            break;
+        // ---- vehicles (3.3.5a)
+        case Act::VehicleCast: g.vehicleCast((uint32_t)arg, now); break;
+        case Act::VehicleSeat: g.changeSeat(arg, now); break;
+        case Act::VehicleRange: g.vehicleRange = std::max(10, std::min(120, g.vehicleRange + arg)); break;
+        case Act::VehicleLeave:
+            if (g.vehicle()) g.leaveVehicle(now);
+            else g.cancelCast(now);
+            break;
         // ---- pets (UI stage 13)
         case Act::PetOpen: open_ = Panel::Pet; petFeedList_ = false; page_ = 0; break;
         case Act::PetCommand: {

@@ -172,9 +172,11 @@ bool AuthClient::handleProof() {
     if (buf_[0] != 0x01) { fail("unexpected reply to logon proof"); return true; }
     if (buf_[1] != 0) { fail(std::string("login refused: ") + authResultText(buf_[1])); return true; }
     // build < 6299: cmd, error, M2[20], surveyId(u32) = 26 bytes
-    if (buf_.size() < 26) return false;
+    // 3.3.5a:       cmd, error, M2[20], accountFlags(u32), surveyId(u32), loginFlags(u16) = 32 bytes
+    const size_t proofLen = ver_.isWotlk() ? 32 : 26;
+    if (buf_.size() < proofLen) return false;
     Bytes M2(buf_.begin() + 2, buf_.begin() + 22);
-    buf_.erase(buf_.begin(), buf_.begin() + 26);
+    buf_.erase(buf_.begin(), buf_.begin() + (long)proofLen);
     if (M2 != M2_) { fail("server proof mismatch (wrong server?)"); return true; }
     t_.authTotal = (double)(nowMs() - t0_);
 
@@ -199,12 +201,16 @@ bool AuthClient::handleRealms() {
     r.u32();
     // Vanilla layout: uint8 count; per realm uint32 icon, uint8 flags, name, address,
     // float population, uint8 characters, uint8 timezone, uint8 id
-    uint8_t count = r.u8();
+    // 3.3.5a: uint16 count; per realm uint8 icon, uint8 locked, uint8 flags, then the same as Vanilla
+    const bool wotlk = ver_.isWotlk();
+    uint16_t count = wotlk ? r.u16() : r.u8();
     realms_.clear();
-    for (uint8_t i = 0; i < count && !r.bad; ++i) {
+    for (uint16_t i = 0; i < count && !r.bad; ++i) {
         Realm rl;
-        rl.icon = r.u32();
+        rl.icon = wotlk ? r.u8() : r.u32();
+        const uint8_t locked = wotlk ? r.u8() : 0;
         rl.flags = r.u8();
+        if (locked) rl.flags |= 0x02;   // shown as offline: this account cannot enter
         rl.name = r.cstr();
         rl.address = r.cstr();
         rl.population = r.f32();
@@ -291,7 +297,7 @@ void WorldClient::createCharacter(const CharCreateInfo& c) {
     w.u8(c.skin); w.u8(c.face); w.u8(c.hairStyle); w.u8(c.hairColor); w.u8(c.facialHair); w.u8(c.outfit);
     // 6.99: the 1.12.1 client (and Turtle WoW's) sends four more zero bytes after the outfit; servers that check the length
     // (Turtle WoW / OctoWoW) drop a shorter packet without a word - "the server did not answer" (as WoWee's CharCreatePacket)
-    w.u32(0);
+    if (!ver_.isWotlk()) w.u32(0);
     createResult_ = -1;
     send(CMSG_CHAR_CREATE, w.b);
     deadline_ = nowMs() + kTimeoutMs;
@@ -373,19 +379,28 @@ void WorldClient::update() {
     // the 4 header bytes encrypted once the session is authenticated.
     for (;;) {
         if (inBuf_.size() < 4) break;
-        if (headerDecrypted_ < 4) {
-            cipher_.decrypt(inBuf_.data() + headerDecrypted_, 4 - headerDecrypted_);
-            headerDecrypted_ = 4;
+        // 3.3.5a: a size over 0x7FFF takes three bytes, marked by the top bit of the (decrypted) first one.
+        if (headerDecrypted_ < 1) {
+            cipher_.decrypt(inBuf_.data(), 1);
+            headerDecrypted_ = 1;
         }
-        size_t size = ((size_t)inBuf_[0] << 8) | inBuf_[1];
+        const size_t sizeLen = ver_.isWotlk() && (inBuf_[0] & 0x80) ? 3 : 2;
+        const size_t headerLen = sizeLen + 2;
+        if (inBuf_.size() < headerLen) break;
+        if (headerDecrypted_ < headerLen) {
+            cipher_.decrypt(inBuf_.data() + headerDecrypted_, headerLen - headerDecrypted_);
+            headerDecrypted_ = headerLen;
+        }
+        size_t size = sizeLen == 3 ? ((size_t)(inBuf_[0] & 0x7F) << 16) | ((size_t)inBuf_[1] << 8) | inBuf_[2]
+                                   : ((size_t)inBuf_[0] << 8) | inBuf_[1];
         if (size < 2) { fail("corrupt packet header"); return; }
-        if (inBuf_.size() < 2 + size) break;
+        if (inBuf_.size() < sizeLen + size) break;
         Packet p;
-        p.opcode = (uint16_t)(inBuf_[2] | (inBuf_[3] << 8));
-        p.data.assign(inBuf_.begin() + 4, inBuf_.begin() + 2 + (long)size);
-        inBuf_.erase(inBuf_.begin(), inBuf_.begin() + 2 + (long)size);
+        p.opcode = (uint16_t)(inBuf_[sizeLen] | (inBuf_[sizeLen + 1] << 8));
+        p.data.assign(inBuf_.begin() + (long)headerLen, inBuf_.begin() + (long)(sizeLen + size));
+        inBuf_.erase(inBuf_.begin(), inBuf_.begin() + (long)(sizeLen + size));
         headerDecrypted_ = 0;
-        bytesIn_ += 2 + size;
+        bytesIn_ += sizeLen + size;
         lastRecvMs_ = nowMs();
         ++packetsIn_;
         opCounts_[p.opcode]++;
@@ -436,6 +451,8 @@ void WorldClient::handle(Packet& p) {
             uint32_t clientSeed;
             randomBytes((uint8_t*)&clientSeed, 4);
             // digest = SHA1(account | 0u32 | clientSeed | serverSeed | K)
+            // 3.3.5a's challenge has a u32 (1) before the seed (and 32 more bytes after it).
+            if (ver_.isWotlk()) { serverSeed = r.u32(); }
             Writer hin;
             hin.raw(account_.data(), account_.size());
             hin.u32(0);
@@ -454,12 +471,27 @@ void WorldClient::handle(Packet& p) {
             w.u32(ver_.worldBuild ? ver_.worldBuild : ver_.build);
             w.u32(0);   // server id
             w.cstr(account_);
+            if (ver_.isWotlk()) w.u32(0);   // login server type
             w.u32(clientSeed);
+            if (ver_.isWotlk()) {
+                w.u32(0);          // region
+                w.u32(0);          // battlegroup
+                w.u32(realmId);
+                w.u64(0);          // DOS response
+            }
             w.raw(digest);
+            if (ver_.isWotlk()) {   // the addon block: count, the entries (as before), then a timestamp
+                Writer counted;
+                counted.u32((uint32_t)(sizeof addons / sizeof addons[0]));
+                counted.raw(ad.b);
+                counted.u32(0);
+                ad = counted;
+            }
             w.u32((uint32_t)ad.b.size());
             w.raw(zlibStored(ad.b));
             send(CMSG_AUTH_SESSION, w.b);
-            cipher_.init(K_);   // everything after AUTH_SESSION has encrypted headers
+            if (ver_.isWotlk()) cipher_.initWotlk(K_);
+            else cipher_.init(K_);   // everything after AUTH_SESSION has encrypted headers
             tStep_ = nowMs();
             state_ = State::WaitAuthResponse;
             deadline_ = nowMs() + kTimeoutMs;
@@ -491,9 +523,20 @@ void WorldClient::handle(Packet& p) {
                 c.zone = r.u32(); c.map = r.u32();
                 c.x = r.f32(); c.y = r.f32(); c.z = r.f32();
                 c.guild = r.u32(); c.flags = r.u32();
+                if (ver_.isWotlk()) r.u32();   // customize flags
                 c.firstLogin = r.u8() != 0;
                 r.skip(12);   // pet display, level, family
-                for (int k = 0; k < 20; ++k) { c.equipDisplay[k] = r.u32(); c.equipInv[k] = r.u8(); }
+                if (ver_.isWotlk()) {
+                    // 23 slots (19 worn + 4 bags), each with an enchant visual; we keep the first 20 as Vanilla
+                    for (int k = 0; k < 23; ++k) {
+                        const uint32_t display = r.u32();
+                        const uint8_t inv = r.u8();
+                        r.u32();
+                        if (k < 20) { c.equipDisplay[k] = display; c.equipInv[k] = inv; }
+                    }
+                } else {
+                    for (int k = 0; k < 20; ++k) { c.equipDisplay[k] = r.u32(); c.equipInv[k] = r.u8(); }
+                }
                 if (!r.bad) chars_.push_back(c);
             }
             t_.charEnum = (double)(nowMs() - tStep_);
@@ -502,13 +545,13 @@ void WorldClient::handle(Packet& p) {
         }
         case SMSG_CHAR_CREATE: {   // u8 result; a new character: the list again
             createResult_ = r.u8();
-            if (createResult_ == CHAR_CREATE_SUCCESS) requestCharacters();
+            if (createResult_ == (ver_.isWotlk() ? WOTLK_CHAR_CREATE_SUCCESS : CHAR_CREATE_SUCCESS)) requestCharacters();
             else deadline_ = 0;
             return;
         }
         case SMSG_CHAR_DELETE: {
             deleteResult_ = r.u8();
-            if (deleteResult_ == CHAR_DELETE_SUCCESS) requestCharacters();
+            if (deleteResult_ == (ver_.isWotlk() ? WOTLK_CHAR_DELETE_SUCCESS : CHAR_DELETE_SUCCESS)) requestCharacters();
             else deadline_ = 0;
             return;
         }
@@ -580,11 +623,12 @@ void WorldClient::handle(Packet& p) {
 // ================================================================== text
 const char* raceName(uint8_t r) {
     static const char* n[] = {"?", "Human", "Orc", "Dwarf", "Night Elf", "Undead", "Tauren", "Gnome", "Troll", "Goblin", "High Elf"};
+    if (r == 11) return "Draenei";   // 3.3.5a (10 is Blood Elf there, High Elf on Turtle)
     return r < 11 ? n[r] : "?";
 }
 
 const char* className(uint8_t c) {
-    static const char* n[] = {"?", "Warrior", "Paladin", "Hunter", "Rogue", "Priest", "?", "Shaman", "Mage", "Warlock", "?", "Druid"};
+    static const char* n[] = {"?", "Warrior", "Paladin", "Hunter", "Rogue", "Priest", "Death Knight", "Shaman", "Mage", "Warlock", "?", "Druid"};
     return c < 12 ? n[c] : "?";
 }
 
@@ -604,7 +648,21 @@ const char* authResultText(uint8_t code) {
     }
 }
 
-const char* charCreateResultText(uint8_t code) {
+const char* charCreateResultText(uint8_t code, bool wotlk) {
+    if (wotlk) {   // 3.3.5a's ResponseCodes are numbered differently
+        switch (code) {
+            case 0x2F: return "Character created";
+            case 0x32: return "That name is unavailable";
+            case 0x33: return "Creation of that race and/or class is currently disabled";
+            case 0x35: return "The server has reached its character limit";
+            case 0x36: return "You already have the maximum number of characters";
+            case 0x39: return "Your account does not have that expansion";
+            case 0x3A: return "Your account does not have that class";
+            case 0x3B: return "You need a higher level character first";
+            case 0x3C: return "You already have a character of that class";
+            default: return "Character creation failed";
+        }
+    }
     switch (code) {
         case 0x2D: return "Creating character...";
         case 0x2E: return "Character created";
@@ -632,7 +690,16 @@ const char* charCreateResultText(uint8_t code) {
     }
 }
 
-const char* charDeleteResultText(uint8_t code) {
+const char* charDeleteResultText(uint8_t code, bool wotlk) {
+    if (wotlk) {
+        switch (code) {
+            case 0x47: return "Character deleted";
+            case 0x49: return "Character is locked for transfer";
+            case 0x4A: return "A guild leader cannot be deleted";
+            case 0x4B: return "An arena captain cannot be deleted";
+            default: return "Character deletion failed";
+        }
+    }
     switch (code) {
         case 0x39: return "Character deleted";
         case 0x3A: return "Character deletion failed";
@@ -652,6 +719,7 @@ const char* worldAuthResultText(uint8_t code) {
         case 0x15: return "unknown account";
         case 0x16: return "incorrect password";
         case 0x17: return "session expired";
+        case 0x27: return "realm not found";
         case 0x18: return "server shutting down";
         case 0x19: return "already logging in";
         case 0x1C: return "banned";
