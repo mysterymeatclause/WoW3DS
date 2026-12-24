@@ -300,6 +300,6 @@ This unofficial fan project is not affiliated with or endorsed by Blizzard Enter
 
 ## Support WoW3DS
 
-If you enjoy playing WoW3DS, you can support my work on Boosty. Thank you!
+If you enjoy playing WoW3DS, you can support ponuno's work on Boosty. Thank you!
 
 [![Support ponuno on Boosty](https://img.shields.io/badge/Support_ponuno-Boosty-F15F2C?style=for-the-badge)](https://boosty.to/ponuno/donate)
